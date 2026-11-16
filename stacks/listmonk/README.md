@@ -20,6 +20,13 @@ Under Settings:
 
 Then delete the sample subscribers, lists and campaign the installer seeds.
 
+## Logs
+
+Settings, Logs in the admin UI shows only the last 1000 lines and empties on restart. The
+container's output is kept on the node by the json-file driver, capped at `LOG_MAX_FILE`
+files of `LOG_MAX_SIZE`. The file is deleted with its container, and a redeploy or a
+replaced task is a new container, so it starts empty.
+
 ## Upgrade
 
 Changing `LISTMONK_VERSION` is the whole procedure; the `app` command applies pending
