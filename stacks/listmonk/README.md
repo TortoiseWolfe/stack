@@ -59,3 +59,19 @@ header must be on. Send one campaign to a test address and read the message head
 `List-Unsubscribe` holds a link and `List-Unsubscribe-Post` reads
 `List-Unsubscribe=One-Click`. Sending that body with POST to the link unsubscribes the
 address.
+
+## Message checklist
+
+From the FTC's [CAN-SPAM guide](https://www.ftc.gov/business-guidance/resources/can-spam-act-compliance-guide-business).
+Check before each client's campaign:
+
+- From, To and Reply-To are accurate, and the subject says what the message is.
+- The message says it is an ad, if it is one.
+- The footer has a valid postal address: a street address, or a PO box or private
+  mailbox registered with the Postal Service. The default template has none, so add one
+  to each client's template.
+- The template has the unsubscribe link, easy to see. listmonk does not require it.
+- An unsubscribe is honored within 10 business days, and the link works for at least 30
+  days after the send.
+- Members can still unsubscribe.
+- The client answers for what goes out in its name, even though SendGrid sends it.
