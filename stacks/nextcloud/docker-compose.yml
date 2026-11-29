@@ -41,10 +41,30 @@ networks:
 configs:
   init_sh:
     # Bump when init.sh changes; Swarm configs are immutable.
-    name: ${INIT_CONFIG_NAME:-nextcloud_init_1}
+    name: ${INIT_CONFIG_NAME:-nextcloud_init_3}
     file: ./scripts/init.sh
+  stt_proxy_py:
+    # Same rule: bump when the proxy script changes or the old one keeps running.
+    name: ${STT_PROXY_CONFIG_NAME:-nextcloud_stt_proxy_2}
+    file: ./scripts/stt-prompt-proxy.py
+  share_recordings_php:
+    # Same rule: bump when the script changes or the old one keeps running.
+    name: ${SHARE_RECORDINGS_CONFIG_NAME:-nextcloud_share_recordings_2}
+    file: ./scripts/share-recordings.php
+  taskworker_sh:
+    # Same rule: bump when the script changes or the old one keeps running.
+    name: ${TASKWORKER_CONFIG_NAME:-nextcloud_taskworker_1}
+    file: ./scripts/taskworker.sh
+  recording_share_sh:
+    # Same rule: bump when the script changes or the old one keeps running.
+    name: ${RECORDING_SHARE_SH_CONFIG_NAME:-nextcloud_recording_share_sh_1}
+    file: ./scripts/recording-share.sh
 
 volumes:
+  localai_backends:
+  stt_scratch:
+  stt_whisper2_data:
+  localai_models:
   nextcloud_html:
     driver: local
   nextcloud_db:
@@ -179,6 +199,105 @@ services:
         limits:
           memory: ${MEM_LIMIT_CRON:-512M}
 
+  # NOTHING PROCESSES AI TASKS WITHOUT THIS.
+  #
+  # `integration_openai` is a SYNCHRONOUS TaskProcessing provider, and Nextcloud
+  # runs those only from a dedicated worker. Cron does not run them. Without a
+  # worker a Talk transcription is accepted, written to the queue as RUNNING, and
+  # sits at progress 0 for ever -- no error, no log line, nothing on the status
+  # page. It looks exactly like a slow job.
+  #
+  # Found 2026-09-01 on the first real meeting recording. The recording was
+  # intact, LocalAI had the model, the provider was configured, and the job had
+  # been "running" for 25 minutes having never contacted anything. There was
+  # simply nobody to run it. Starting a worker by hand moved it in seconds.
+  #
+  # Waits for the install rather than racing it, because Swarm ignores
+  # depends_on ordering.
+  #
+  # Why --timeout matters, and what it cost: scripts/taskworker.sh.
+  taskworker:
+    image: nextcloud:${NEXTCLOUD_VERSION:?NEXTCLOUD_VERSION not set}
+    entrypoint: ["/bin/sh", "/config/taskworker.sh"]
+    user: www-data
+    working_dir: /var/www/html
+    volumes:
+      - nextcloud_html:/var/www/html
+    configs:
+      - source: taskworker_sh
+        target: /config/taskworker.sh
+        mode: 0444
+    environment:
+      TZ: ${TZ:-America/New_York}
+      TASKWORKER_TIMEOUT: ${TASKWORKER_TIMEOUT:-300}
+      # A two-hour recording through whisper-base on CPU runs long. PHP's own
+      # limit has to outlast the HTTP call the worker is making.
+      PHP_MEMORY_LIMIT: ${PHP_MEMORY_LIMIT:-1G}
+    networks:
+      - nextcloud_internal
+    depends_on:
+      - app
+    deploy:
+      <<: *deploy-defaults
+      resources:
+        limits:
+          memory: ${MEM_LIMIT_TASKWORKER:-1G}
+
+  # A RECORDING NOBODY CAN REACH IS NOT A RECORDING.
+  #
+  # Talk stores a recording under the recorder's own <attachment folder>/Recording/
+  # <room token>/ and then notifies THEM to decide whether to publish it. The file
+  # is private until somebody clicks "Share to chat". That is deliberate upstream
+  # and sensible for a one-to-one call; for a co-op ops meeting it means the record
+  # of the meeting belongs to whoever happened to press the button.
+  #
+  # The 2026-09-01 ops meeting is why this exists: recording and transcript both
+  # completed, and both were unreachable to everyone but the recorder, who had no
+  # reason to know a second step existed. It read as a broken transcript pipeline.
+  # It was not -- it was working exactly as designed, and the design assumed a
+  # human would finish the job.
+  #
+  # This finishes it. Files under .../Recording/<token>/ are shared, read-only, to
+  # that one conversation and nothing else -- never a user share, never a public
+  # link, never another room. It calls Talk's own RecordingService::shareToChat(),
+  # so the chat message is attributed to the file's owner and tagged as a recording
+  # rather than a generic file, and the owner's pending notification is cleared.
+  #
+  # Set RECORDING_AUTOSHARE=0 to stop it without redeploying the stack.
+  #
+  # Waits for the install rather than racing it, because Swarm ignores depends_on
+  # ordering.
+  recording-share:
+    image: nextcloud:${NEXTCLOUD_VERSION:?NEXTCLOUD_VERSION not set}
+    entrypoint: ["/bin/sh", "/config/recording-share.sh"]
+    user: www-data
+    working_dir: /var/www/html
+    volumes:
+      - nextcloud_html:/var/www/html
+    configs:
+      - source: share_recordings_php
+        target: /config/share-recordings.php
+        mode: 0444
+      - source: recording_share_sh
+        target: /config/recording-share.sh
+        mode: 0444
+    environment:
+      TZ: ${TZ:-America/New_York}
+      RECORDING_AUTOSHARE: ${RECORDING_AUTOSHARE:-1}
+      RECORDING_SHARE_INTERVAL: ${RECORDING_SHARE_INTERVAL:-120}
+      # Don't publish a file that is still being written. The recording upload and
+      # the transcript are written at different times; this is the margin.
+      STT_SHARE_MIN_AGE: ${STT_SHARE_MIN_AGE:-120}
+    networks:
+      - nextcloud_internal
+    depends_on:
+      - app
+    deploy:
+      <<: *deploy-defaults
+      resources:
+        limits:
+          memory: ${MEM_LIMIT_RECORDING_SHARE:-256M}
+
   # Installs the apps. Without it a deploy yields a stock Nextcloud: the `talk`
   # service is only the signaling backend, not the Talk app.
   init:
@@ -204,6 +323,19 @@ services:
       TURN_PORT: ${TURN_PORT:-3478}
       TURN_SECRET: ${TURN_SECRET:?TURN_SECRET not set}
       SIGNALING_SECRET: ${SIGNALING_SECRET:?SIGNALING_SECRET not set}
+      # Call recording + the speech-to-text provider that turns it into a
+      # transcript. Unset RECORDING_SECRET simply skips the whole block, so an
+      # environment that has not created the secrets yet still boots clean.
+      RECORDING_ENABLED: ${RECORDING_ENABLED:-true}
+      RECORDING_SECRET: ${RECORDING_SECRET:-}
+      RECORDING_URL: ${RECORDING_URL:-http://talk-recording:1234}
+      STT_SECRET: ${STT_WHISPER2_SECRET:-}
+      STT_HOST: ${STT_WHISPER2_HOST:-stt-whisper2}
+      STT_PORT: ${STT_WHISPER2_PORT:-9030}
+      STT_VERSION: ${STT_WHISPER2_VERSION:-2.5.0}
+      LOCALAI_ENABLED: ${LOCALAI_ENABLED:-true}
+      LOCALAI_URL: ${LOCALAI_URL:-http://localai:8080/v1}
+      LOCALAI_STT_MODEL: ${LOCALAI_STT_MODEL:-whisper-base-en-q5_1}
       SMTP_HOST: ${SMTP_HOST:-smtp.resend.com}
       SMTP_PORT: ${SMTP_PORT:-587}
       SMTP_USER: ${SMTP_USER:-resend}
@@ -323,3 +455,213 @@ services:
         - "traefik.http.routers.${INSTANCE_NAME}-talk.tls=true"
         - "traefik.http.routers.${INSTANCE_NAME}-talk.tls.certresolver=${TRAEFIK_CERT_RESOLVER:-le}"
         - "traefik.http.services.${INSTANCE_NAME}-talk.loadbalancer.server.port=8081"
+
+  # Records calls so Talk can transcribe them (#TBD). Nextcloud calls this over
+  # nextcloud_internal, so it needs NO Traefik router and no public exposure.
+  #
+  # It joins the call as a participant by driving a headless Firefox, which makes
+  # it the heaviest thing in this stack while a recording runs -- on a node that
+  # also serves Drupal production and a second tenant's Nextcloud. The ceilings
+  # below are the point, not decoration.
+  talk-recording:
+    image: ${TALK_RECORDING_IMAGE:-nextcloud/aio-talk-recording}:${TALK_RECORDING_VERSION:?TALK_RECORDING_VERSION not set}
+    environment:
+      NC_DOMAIN: ${DOMAIN:?DOMAIN not set}
+      # The HPB is on its OWN host, not ${DOMAIN}. Left unset this silently
+      # defaults to NC_DOMAIN and every recording fails to reach signaling.
+      HPB_DOMAIN: ${TALK_HOST:?TALK_HOST not set}
+      # EMPTY, not the image's /standalone-signaling/ default. The recorder
+      # looks its signaling secret up by EXACT string match on the URL Nextcloud
+      # reports (Config.getSignalingSecret: `signalingUrl.rstrip('/')` then
+      # `in self._signalings`). Our spreed signaling_servers is the bare host
+      # https://turn.chattanooga.digital, because the HPB has its own hostname;
+      # AIO instead puts signaling on a path of the main domain, which is where
+      # that default comes from. Left at the default the stored key is
+      # ".../standalone-signaling", the lookup misses, there is no [signaling]
+      # internalsecret to fall back to, and every recording dies with "No
+      # configured signaling secret" AFTER the call has already started
+      # (measured on production 2026-08-30).
+      HPB_PATH: ${TALK_RECORDING_HPB_PATH:-}
+      # Must equal the talk container's INTERNAL_SECRET. This is NOT
+      # SIGNALING_SECRET and the two are not interchangeable.
+      INTERNAL_SECRET: ${TALK_INTERNAL_SECRET:?TALK_INTERNAL_SECRET not set}
+      # Must equal the secret in Nextcloud's spreed recording_servers config.
+      RECORDING_SECRET: ${RECORDING_SECRET:?RECORDING_SECRET not set}
+      AIO_LOG_LEVEL: ${TALK_LOG_LEVEL:-info}
+      TZ: ${TZ:-America/New_York}
+    networks:
+      - traefik_net
+      - nextcloud_internal
+    deploy:
+      <<: *deploy-stateless
+      resources:
+        limits:
+          cpus: "${CPU_LIMIT_TALK_RECORDING:-2.0}"
+          memory: ${MEM_LIMIT_TALK_RECORDING:-2G}
+
+  # Speech-to-text provider. Talk transcribes a finished recording automatically
+  # once ANY transcription provider is registered -- this is that provider.
+  #
+  # Registered with AppAPI as "manual-install", deliberately: the alternative
+  # ("docker-install") mounts the Docker socket into a container on a host that
+  # is not ours, and AppAPI's own help calls the socket-proxy form deprecated and
+  # scheduled for removal in Nextcloud 35.
+  #
+  # Upstream recommends 10-20 cores and warns it "will hog all cores by default".
+  # Transcription here is a weekly batch job, so a hard cap costs minutes we do
+  # not care about and protects a live client site we do.
+  #
+  # REPLICAS DEFAULTS TO 0. This was the experiment, not the answer. It is a
+  # 16.3 GB image of CUDA libraries for a host with no GPU, it OOM-killed at a
+  # 5G ceiling (exit 137), and at matched accuracy it is no faster than LocalAI,
+  # which is 0.3 GB. Set STT_WHISPER2_REPLICAS=1 to bring it back for comparison.
+  stt-whisper2:
+    image: ${STT_WHISPER2_IMAGE:-ghcr.io/nextcloud/stt_whisper2}:${STT_WHISPER2_VERSION:-2.5.0}
+    environment:
+      APP_ID: stt_whisper2
+      APP_DISPLAY_NAME: Local Whisper Speech To Text
+      APP_VERSION: ${STT_WHISPER2_VERSION:-2.5.0}
+      APP_HOST: 0.0.0.0
+      APP_PORT: ${STT_WHISPER2_PORT:-9030}
+      # Must equal the "secret" field in the app_api:app:register JSON.
+      APP_SECRET: ${STT_WHISPER2_SECRET:-}
+      APP_PERSISTENT_STORAGE: /nc_app_stt_whisper2_data
+      NEXTCLOUD_URL: https://${DOMAIN}
+      # No NVIDIA hardware on this host despite the CUDA base image.
+      COMPUTE_DEVICE: CPU
+      TZ: ${TZ:-America/New_York}
+    volumes:
+      - stt_whisper2_data:/nc_app_stt_whisper2_data
+    networks:
+      - nextcloud_internal
+    deploy:
+      <<: *deploy-stateless
+      replicas: ${STT_WHISPER2_REPLICAS:-0}
+      resources:
+        limits:
+          cpus: "${CPU_LIMIT_STT:-2.0}"
+          memory: ${MEM_LIMIT_STT:-5G}
+
+  # whisper.cpp behind an OpenAI-compatible API, as the transcription provider.
+  #
+  # This exists because stt_whisper2 was measured, on staging, at 28x slower than
+  # real time even on its speed-optimised model -- about 28 hours of pegged CPU
+  # for a one-hour meeting -- and it OOM-killed (exit 137) at a 5G ceiling. Its
+  # image is 16.3 GB of CUDA libraries for a host with no GPU.
+  #
+  # This image is 0.3 GB and the default whisper-1 model is whisper.cpp's
+  # quantised ggml-base.bin, ~140 MB. Nextcloud reaches it through the
+  # integration_openai app, which defaults its transcription model to exactly
+  # that name.
+  #
+  # No Traefik router: Nextcloud calls it over nextcloud_internal, and nothing
+  # outside the stack has any business reaching an inference endpoint.
+  localai:
+    image: ${LOCALAI_IMAGE:-localai/localai}:${LOCALAI_VERSION:?LOCALAI_VERSION not set}
+    environment:
+      # Threads must stay at or under the CPU limit below, or whisper.cpp
+      # oversubscribes and gets slower rather than faster.
+      LOCALAI_THREADS: ${LOCALAI_THREADS:-2}
+      LOCALAI_CONTEXT_SIZE: ${LOCALAI_CONTEXT_SIZE:-512}
+      # LocalAI's default upload limit is 15 MB. Sixteen-kHz mono audio runs about
+      # 115 MB per hour, so even a correctly transcoded two-hour meeting clears
+      # the default many times over. A 278 MB recording on 2026-09-01 was refused
+      # mid-upload and surfaced only as a broken pipe. This bounds abuse, not use.
+      LOCALAI_UPLOAD_LIMIT: ${LOCALAI_UPLOAD_LIMIT:-512}
+      LOCALAI_MODELS_PATH: /models
+      LOCALAI_LOG_LEVEL: ${LOCALAI_LOG_LEVEL:-info}
+      LOCALAI_WATCHDOG_IDLE: "true"
+      LOCALAI_WATCHDOG_IDLE_TIMEOUT: ${LOCALAI_WATCHDOG_IDLE_TIMEOUT:-5m}
+      LOCALAI_SINGLE_ACTIVE_BACKEND: "true"
+      GOMEMLIMIT: 1GiB
+      MALLOC_ARENA_MAX: "2"
+      MALLOC_TRIM_THRESHOLD_: "131072"
+      # Banded attention and a tiled front end for the speaker backend: they keep a
+      # one-hour recording under the 2560M cap (cd-nextcloud docker/localai/README.md).
+      PARAKEET_ATT_CONTEXT: "128"
+      PARAKEET_SUBSAMPLING_TILE: "1024"
+      TZ: ${TZ:-America/New_York}
+    # LocalAI v4 ships NO backends in the image: /models holds the model
+    # definition, /backends holds the runtime that executes it, and the image has
+    # an empty /backends. Worse, /backends was not persisted, so anything
+    # installed there vanished on the next container restart. The symptom is
+    # brutal to diagnose: /v1/models happily advertises whisper-base-en-q5_1, so
+    # every readiness check passes, and the request then fails with
+    # "backend not found: whisper". Found 2026-09-01 after a real meeting
+    # recording could not be transcribed.
+    #
+    # Installed on start if absent, into a volume so it is downloaded once.
+    entrypoint:
+      - /bin/sh
+      - -c
+      - if [ ! -d /backends/whisper ]; then
+          echo "[localai] installing whisper backend";
+          /local-ai backends install whisper || echo "[localai] whisper backend install FAILED";
+        fi;
+        exec /entrypoint.sh
+    volumes:
+      - localai_models:/models
+      - localai_backends:/backends
+    networks:
+      - nextcloud_internal
+    deploy:
+      <<: *deploy-stateless
+      resources:
+        limits:
+          cpus: "${CPU_LIMIT_LOCALAI:-2.0}"
+          # whisper loads the audio as float32: an hour of 16 kHz mono is about
+          # 230 MB of samples before buffers. Measured peak 2,270 MB for a
+          # one-hour recording on 2026-09-01, where a 2 GB limit was OOM-killed
+          # with nothing but "error reading from server: EOF" to show for it.
+          # The idle watchdog unloads the model after the last job, so the
+          # container drops to a few hundred MB between recordings. Raise this
+          # for recordings much longer than an hour.
+          memory: ${MEM_LIMIT_LOCALAI:-2560M}
+
+  # Adds a vocabulary prompt to Nextcloud's speech-to-text requests.
+  #
+  # Whisper takes a prompt that biases decoding toward expected words, and it is
+  # the difference between "Chata Nougah" and "Chattanooga" -- measured A/B on
+  # identical audio 2026-08-29. It cannot be configured where it belongs:
+  # LocalAI reads the prompt from the REQUEST only (`prompt := c.FormValue`,
+  # no model-config fallback, unlike language and translate), and
+  # integration_openai has no setting to send one. So this sits between them.
+  #
+  # It splices one extra multipart part onto the front of the body rather than
+  # parsing and rebuilding it, so it cannot corrupt the audio payload.
+  stt-proxy:
+    image: ${STT_PROXY_IMAGE:-python}:${STT_PROXY_PYTHON_VERSION:-3.13-alpine}
+    # ffmpeg is what makes this a transcoder rather than a relay. Installed at
+    # start rather than baked into an image, because building and hosting one for
+    # sixty lines of Python costs more than it saves. If the install fails the
+    # proxy still starts and reports ffmpeg=MISSING rather than dying quietly.
+    command:
+      - /bin/sh
+      - -c
+      - apk add --no-cache ffmpeg >/dev/null 2>&1 || echo "[stt-proxy] ffmpeg install FAILED";
+        exec python3 /proxy.py
+    volumes:
+      - stt_scratch:/scratch
+    configs:
+      - source: stt_proxy_py
+        target: /proxy.py
+        mode: 0555
+    environment:
+      UPSTREAM: ${LOCALAI_INTERNAL_URL:-http://localai:8080}
+      LISTEN_PORT: "9040"
+      # Vocabulary, not sentences: an overlong prompt crowds out audio context
+      # and starts leaking into the transcript.
+      STT_PROMPT: ${STT_PROMPT:-Chattanooga Digital, a cooperative in Chattanooga, Tennessee. Eduity. Nextcloud. Talk. CiviCRM. Hubzilla. Collabora.}
+      # A recording is written here, never held in memory.
+      STT_TMPDIR: /scratch
+      TZ: ${TZ:-America/New_York}
+    networks:
+      - nextcloud_internal
+    deploy:
+      <<: *deploy-stateless
+      resources:
+        limits:
+          # Transcoding is CPU-bound. Half a core made a long recording take
+          # longer to convert than it took to record.
+          cpus: "${CPU_LIMIT_STT_PROXY:-2}"
+          memory: ${MEM_LIMIT_STT_PROXY:-256M}
