@@ -59,6 +59,10 @@ configs:
     # Same rule: bump when the script changes or the old one keeps running.
     name: ${RECORDING_SHARE_SH_CONFIG_NAME:-nextcloud_recording_share_sh_1}
     file: ./scripts/recording-share.sh
+  opcache_ini:
+    # Bump when opcache.ini changes; Swarm configs are immutable.
+    name: ${OPCACHE_CONFIG_NAME:-nextcloud_opcache_1}
+    file: ./files/opcache.ini
 
 volumes:
   localai_backends:
@@ -151,6 +155,10 @@ services:
       OBJECTSTORE_S3_SECRET: ${S3_SECRET:-}
       OBJECTSTORE_S3_SSL: ${S3_SSL:-true}
       OBJECTSTORE_S3_USEPATH_STYLE: ${S3_USE_PATH_STYLE:-true}
+    configs:
+      - source: opcache_ini
+        target: /usr/local/etc/php/conf.d/zz-opcache.ini
+        mode: 0444
     volumes:
       - nextcloud_html:/var/www/html
     networks:
