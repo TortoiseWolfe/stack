@@ -26,6 +26,7 @@ process's own log, because the request died mid-body rather than raising. Memory
 here is now flat regardless of recording length; a two-hour call is the same
 cost as a two-minute one.
 """
+import hmac
 import http.client
 import os
 import re
@@ -54,6 +55,10 @@ UPSTREAM_TIMEOUT = int(os.environ.get("STT_UPSTREAM_TIMEOUT", "14400"))
 FFMPEG = os.environ.get("FFMPEG_BIN", "ffmpeg")
 FFMPEG_TIMEOUT = int(os.environ.get("STT_FFMPEG_TIMEOUT", "3600"))
 TMPDIR = os.environ.get("STT_TMPDIR", "/tmp")
+# Access key. When set, a request must carry "Authorization: Bearer <key>" or it is
+# refused with 401 before one byte of the upload is read, so no audio is converted
+# for a caller without the key. Unset keeps today's behaviour (private network only).
+API_KEY = os.environ.get("STT_API_KEY", "").strip()
 
 _up = urlsplit(UPSTREAM)
 UP_HOST, UP_PORT = _up.hostname, _up.port or 80
@@ -120,7 +125,26 @@ class Handler(BaseHTTPRequestHandler):
                           % (r.returncode, r.stderr.decode("utf-8", "replace")[:300]))
         return os.path.getsize(dst)
 
+    def _authorized(self):
+        if not API_KEY:
+            return True
+        got = self.headers.get("Authorization", "")
+        want = "Bearer " + API_KEY
+        return hmac.compare_digest(got.encode(), want.encode())
+
+    def _refuse(self):
+        # The upload body is left unread, so close the connection after the answer.
+        self.send_response(401)
+        self.send_header("WWW-Authenticate", "Bearer")
+        self.send_header("Content-Length", "0")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.close_connection = True
+
     def _relay(self, method):
+        if not self._authorized():
+            log("  refused: missing or wrong access key")
+            return self._refuse()
         length = int(self.headers.get("Content-Length") or 0)
         ctype = self.headers.get("Content-Type", "")
         is_stt = (method == "POST"
