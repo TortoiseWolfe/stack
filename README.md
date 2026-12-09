@@ -16,6 +16,7 @@ its own image pins. Sharing a repo couples nothing about how fast they move.
 | [patchmon](stacks/patchmon) | OS package monitoring and patching for the nodes |
 | [track](stacks/track) | Per-stack resource metering |
 | [turn](stacks/turn) | Shared TURN/STUN relay for WebRTC |
+| [uptime-kuma](stacks/uptime-kuma) | Up/down checks with alerts |
 
 Each stack's README covers what is specific to it. Read
 [docs/CONVENTIONS.md](docs/CONVENTIONS.md) before adding one, and
