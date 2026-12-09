@@ -13,6 +13,13 @@ admin router only answers `ADMIN_CIDRS` (an `ipallowlist` middleware).
    (with two-factor turned on) guards the dashboard and settings, so the admin
    side does not depend on anyone's home address.
 
+Guard against an unclaimed instance: the service is pinned to one node and
+keeps its state on the local volume `kuma_data`, so a restart or reschedule on
+that node comes back with the same admin account. If that volume is ever empty
+or recreated, the instance is unclaimed, so set `ADMIN_CIDRS=127.0.0.1/32`
+first and repeat step 2 before opening it again. `ADMIN_CIDRS` has no default,
+so a redeploy that forgets it fails instead of opening the admin side.
+
 The public status page is a second router (`${INSTANCE_NAME}-status`) with no
 allowlist, for `/status/`, `/api/status-page/`, `/assets/`, `/upload/` and the
 icons. Members, Greg and William read it without signing in. Monitors and
