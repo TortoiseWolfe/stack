@@ -9,7 +9,7 @@ admin router only answers `ADMIN_CIDRS` (an `ipallowlist` middleware).
 1. Deploy with `ADMIN_CIDRS=127.0.0.1/32`: nobody reaches the admin side.
 2. Create the admin account from inside the container (Kuma's setup call on
    localhost:3001), not through the web.
-3. Set `ADMIN_CIDRS=0.0.0.0/0,::/0` and redeploy. From here Kuma's own sign-in
+3. Set `ADMIN_CIDRS=0.0.0.0/0,::/0` and redeploy. From here Kuma's own sign-in, after Authentik's (see Behind Authentik),
    (with two-factor turned on) guards the dashboard and settings, so the admin
    side does not depend on anyone's home address.
 
@@ -32,6 +32,31 @@ The allowlist matches the address Traefik sees. Behind a load balancer that is
 the balancer's address unless Traefik trusts the forwarded header or the
 balancer speaks proxy protocol. Before relying on the list, request the UI
 from an address outside it and confirm the answer is 403.
+
+## Behind Authentik
+
+The admin router also runs a `forwardauth` middleware (`${INSTANCE_NAME}-authentik`)
+that asks Authentik before anything reaches the dashboard, so an unknown
+visitor is sent to Authentik's sign-in and only the `authentik Admins` group
+gets through. `AUTH_ADDRESS` has no default: it is the address Traefik uses to
+reach Authentik's server on the shared network (for example
+`http://authentik-server:9000`), and a redeploy that forgets it fails. Authentik's server must be on `traefik_net` for Traefik to reach it.
+
+Set it up in this order:
+
+1. Authentik is running with a forward-auth proxy provider for the Kuma
+   hostname (domain-level, cookie domain the parent domain), an application
+   limited to the `authentik Admins` group, and that provider attached to the
+   embedded outpost with its `authentik_host` set to Authentik's public
+   address. Restart Authentik's server service once after the outpost setting
+   changes, or redirects point at `http://localhost`.
+2. Deploy this stack with `AUTH_ADDRESS` set and `ADMIN_CIDRS=127.0.0.1/32`,
+   create the Kuma admin account from inside the container (First deploy
+   step 2), then redeploy with `ADMIN_CIDRS=0.0.0.0/0,::/0`.
+
+The status page router has no middleware, so the public page stays public.
+To close the admin side again without losing the status page, redeploy with
+`ADMIN_CIDRS=127.0.0.1/32`.
 
 ## Upgrades
 
