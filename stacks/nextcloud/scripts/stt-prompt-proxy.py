@@ -26,6 +26,7 @@ process's own log, because the request died mid-body rather than raising. Memory
 here is now flat regardless of recording length; a two-hour call is the same
 cost as a two-minute one.
 """
+import hmac
 import http.client
 import os
 import re
@@ -54,6 +55,20 @@ UPSTREAM_TIMEOUT = int(os.environ.get("STT_UPSTREAM_TIMEOUT", "14400"))
 FFMPEG = os.environ.get("FFMPEG_BIN", "ffmpeg")
 FFMPEG_TIMEOUT = int(os.environ.get("STT_FFMPEG_TIMEOUT", "3600"))
 TMPDIR = os.environ.get("STT_TMPDIR", "/tmp")
+# Access key. When set, a request must carry "Authorization: Bearer <key>" or it
+# gets 401 before any of its body is read, so a keyless caller costs no processor
+# time once the proxy has a public name. Unset keeps the old open behaviour.
+API_KEY = os.environ.get("STT_API_KEY", "").strip()
+
+
+def key_ok(header_value):
+    """True when no key is configured, or the header carries exactly that key."""
+    if not API_KEY:
+        return True
+    value = (header_value or "").strip()
+    if not value.lower().startswith("bearer "):
+        return False
+    return hmac.compare_digest(value[7:].strip().encode(), API_KEY.encode())
 
 _up = urlsplit(UPSTREAM)
 UP_HOST, UP_PORT = _up.hostname, _up.port or 80
@@ -121,7 +136,14 @@ class Handler(BaseHTTPRequestHandler):
         return os.path.getsize(dst)
 
     def _relay(self, method):
-        length = int(self.headers.get("Content-Length") or 0)
+        if not key_ok(self.headers.get("Authorization")):
+            self.close_connection = True
+            self.send_response(401)
+            self.send_header("Content-Length", "0")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            return
+        length =int(self.headers.get("Content-Length") or 0)
         ctype = self.headers.get("Content-Type", "")
         is_stt = (method == "POST"
                   and "audio/transcriptions" in self.path
