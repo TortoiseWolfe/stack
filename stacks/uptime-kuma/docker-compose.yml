@@ -1,0 +1,64 @@
+# The first visitor creates the admin account, so deploy with ADMIN_CIDRS=127.0.0.1/32 (nobody can reach the admin side),
+# create the account from inside the container, then set ADMIN_CIDRS=0.0.0.0/0,::/0 and redeploy: Kuma's own sign-in guards the admin side.
+# The status page paths are always public (second router below).
+networks:
+  traefik_net:
+    external: true
+    name: ${TRAEFIK_NETWORK:-traefik_net}
+
+volumes:
+  kuma_data:
+    driver: local
+
+services:
+  kuma:
+    image: louislam/uptime-kuma:${UPTIME_KUMA_VERSION:?UPTIME_KUMA_VERSION not set}
+    environment:
+      TZ: ${TZ:-America/New_York}
+    volumes:
+      - kuma_data:/app/data
+    networks:
+      - traefik_net
+    healthcheck:
+      test: ["CMD-SHELL", "extra/healthcheck"]
+      interval: 60s
+      timeout: 30s
+      retries: 5
+      start_period: 180s
+    deploy:
+      replicas: 1
+      update_config:
+        order: stop-first
+        parallelism: 1
+        delay: 5s
+        failure_action: rollback
+        monitor: 60s
+      restart_policy:
+        condition: any
+        delay: 10s
+        max_attempts: 0
+      placement:
+        constraints:
+          - ${PLACEMENT_CONSTRAINT:-node.role == manager}
+      resources:
+        limits:
+          memory: ${MEM_LIMIT:-512M}
+      labels:
+        - "traefik.enable=true"
+        - "traefik.swarm.network=${TRAEFIK_NETWORK:-traefik_net}"
+        - "traefik.http.routers.${INSTANCE_NAME:?INSTANCE_NAME not set}.rule=Host(`${DOMAIN:?DOMAIN not set}`)"
+        - "traefik.http.routers.${INSTANCE_NAME}.entrypoints=${TRAEFIK_ENTRYPOINT:-websecure}"
+        - "traefik.http.routers.${INSTANCE_NAME}.tls=true"
+        - "traefik.http.routers.${INSTANCE_NAME}.tls.certresolver=${TRAEFIK_CERT_RESOLVER:-le}"
+        - "traefik.http.routers.${INSTANCE_NAME}.middlewares=${INSTANCE_NAME}-ipallow"
+        - "traefik.http.middlewares.${INSTANCE_NAME}-ipallow.ipallowlist.sourcerange=${ADMIN_CIDRS:?ADMIN_CIDRS not set}"
+        - "traefik.http.routers.${INSTANCE_NAME}.service=${INSTANCE_NAME}"
+        - "traefik.http.services.${INSTANCE_NAME}.loadbalancer.server.port=3001"
+        # The public status page: no allowlist, so members, Greg and William can read it. Only the status page's own paths;
+        # the dashboard, settings and sign-in stay on the router above.
+        - "traefik.http.routers.${INSTANCE_NAME}-status.rule=Host(`${DOMAIN}`) && (PathPrefix(`/status/`) || PathPrefix(`/api/status-page/`) || PathPrefix(`/assets/`) || PathPrefix(`/upload/`) || Path(`/icon.svg`) || Path(`/favicon.ico`) || Path(`/manifest.json`))"
+        - "traefik.http.routers.${INSTANCE_NAME}-status.priority=100"
+        - "traefik.http.routers.${INSTANCE_NAME}-status.entrypoints=${TRAEFIK_ENTRYPOINT:-websecure}"
+        - "traefik.http.routers.${INSTANCE_NAME}-status.tls=true"
+        - "traefik.http.routers.${INSTANCE_NAME}-status.tls.certresolver=${TRAEFIK_CERT_RESOLVER:-le}"
+        - "traefik.http.routers.${INSTANCE_NAME}-status.service=${INSTANCE_NAME}"
