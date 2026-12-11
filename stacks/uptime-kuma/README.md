@@ -9,7 +9,7 @@ admin router only answers `ADMIN_CIDRS` (an `ipallowlist` middleware).
 1. Deploy with `ADMIN_CIDRS=127.0.0.1/32`: nobody reaches the admin side.
 2. Create the admin account from inside the container (Kuma's setup call on
    localhost:3001), not through the web.
-3. Set `ADMIN_CIDRS=0.0.0.0/0,::/0` and redeploy. From here Kuma's own sign-in
+3. Set `ADMIN_CIDRS=0.0.0.0/0,::/0` and redeploy. From here Kuma's own sign-in, after Authentik's (see Behind Authentik),
    (with two-factor turned on) guards the dashboard and settings, so the admin
    side does not depend on anyone's home address.
 
@@ -40,7 +40,7 @@ that asks Authentik before anything reaches the dashboard, so an unknown
 visitor is sent to Authentik's sign-in and only the `authentik Admins` group
 gets through. `AUTH_ADDRESS` has no default: it is the address Traefik uses to
 reach Authentik's server on the shared network (for example
-`http://authentik-server:9000`), and a redeploy that forgets it fails.
+`http://authentik-server:9000`), and a redeploy that forgets it fails. Authentik's server must be on `traefik_net` for Traefik to reach it.
 
 Set it up in this order:
 

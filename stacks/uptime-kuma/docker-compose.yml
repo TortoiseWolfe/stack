@@ -1,5 +1,5 @@
 # The first visitor creates the admin account, so deploy with ADMIN_CIDRS=127.0.0.1/32 (nobody can reach the admin side),
-# create the account from inside the container, then set ADMIN_CIDRS=0.0.0.0/0,::/0 and redeploy: Kuma's own sign-in guards the admin side.
+# create the account from inside the container, then set ADMIN_CIDRS=0.0.0.0/0,::/0 and redeploy: Authentik's sign-in, then Kuma's own, guard the admin side.
 # The status page paths are always public (second router below).
 networks:
   traefik_net:
