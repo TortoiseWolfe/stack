@@ -41,8 +41,12 @@ networks:
 configs:
   init_sh:
     # Bump when init.sh changes; Swarm configs are immutable.
-    name: ${INIT_CONFIG_NAME:-nextcloud_init_3}
+    name: ${INIT_CONFIG_NAME:-nextcloud_init_4}
     file: ./scripts/init.sh
+  speaker_turns_patch:
+    # Same rule: bump when the patch changes or the old one keeps running.
+    name: ${SPEAKER_PATCH_CONFIG_NAME:-nextcloud_speaker_patch_1}
+    file: ./scripts/speaker-turns.patch
   opcache_ini:
     # Bump when opcache.ini changes; Swarm configs are immutable.
     name: ${OPCACHE_CONFIG_NAME:-nextcloud_opcache_1}
@@ -316,6 +320,9 @@ services:
       - source: init_sh
         target: /init.sh
         mode: 0555
+      - source: speaker_turns_patch
+        target: /speaker-turns.patch
+        mode: 0444
     volumes:
       - nextcloud_html:/var/www/html
     networks:

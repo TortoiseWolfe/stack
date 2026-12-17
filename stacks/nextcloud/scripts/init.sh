@@ -349,6 +349,20 @@ if [ "$TALK_ENABLED" = true ]; then
       # redirected to /dev/null. Same guard the app loop above uses.
       occ app:install integration_openai >/dev/null 2>&1 || true
       occ app:enable integration_openai >/dev/null 2>&1 || true
+      # Speaker-labelled transcripts need a patch to integration_openai. It is
+      # keyed to one exact upstream file; any other version stays unpatched and
+      # transcripts come out as plain text.
+      _app=custom_apps/integration_openai
+      if grep -q formatSpeakerTurns "$_app/lib/Service/OpenAiAPIService.php"; then
+        log "speaker patch already applied"
+      elif [ "$(sha256sum "$_app/lib/Service/OpenAiAPIService.php" | cut -d' ' -f1)" = 6aa5406973c6c4a27fbc93b78d4eed97e2b8e8a88a766539d5cd7491cd5c569f ]; then
+        patch -p1 -d "$_app" --fuzz=0 < /speaker-turns.patch >/dev/null || die "speaker patch failed to apply"
+        occ app:disable integration_openai >/dev/null
+        occ app:enable integration_openai >/dev/null
+        log "speaker patch applied"
+      else
+        log "WARN integration_openai is not the version the speaker patch targets; transcripts will have no speaker labels"
+      fi
       occ config:app:set integration_openai url --value="${LOCALAI_URL:-http://localai:8080/v1}" >/dev/null
       # Point STT at the prompt-injecting proxy, not LocalAI directly. Without
       # the prompt, base-en garbled the co-op's own name on three runs of four.
@@ -358,13 +372,26 @@ if [ "$TALK_ENABLED" = true ]; then
       occ_set_lazy integration_openai service_name "LocalAI (self-hosted)"
       log "transcription provider: LocalAI ${LOCALAI_STT_MODEL:-whisper-base-en-q5_1} at ${LOCALAI_URL:-http://localai:8080/v1}"
 
+      # integration_openai 6 builds one provider per service and model, and the
+      # model it uses is the service's stt_models entry, not default_stt_model_id.
+      # The provider id carries both, so the preference follows the same value.
+      _svcs=$(occ config:app:get integration_openai services --default-value='[]')
+      _new=$(printf '%s' "$_svcs" | M="${LOCALAI_STT_MODEL:-whisper-base-en-q5_1}" php -r '
+        $s = json_decode(stream_get_contents(STDIN), true);
+        foreach ($s as &$x) { if (!empty($x["stt_enabled"])) { $x["stt_models"] = [getenv("M")]; } }
+        echo json_encode($s);')
+      occ config:app:set integration_openai services --value="$_new" >/dev/null
+      _sid=$(printf '%s' "$_new" | php -r '
+        foreach (json_decode(stream_get_contents(STDIN), true) as $x) { if (!empty($x["stt_enabled"])) { echo $x["id"]; break; } }')
+      _pref="integration_openai-${_sid}-${LOCALAI_STT_MODEL:-whisper-base-en-q5_1}-audio2text"
+      [ -n "$_sid" ] || die "integration_openai has no speech-to-text service; add one in its admin settings, then redeploy"
       # Without an explicit preference Nextcloud picks the first registered
       # provider, which was stt_whisper2's LARGEST model AND its "enhanced"
       # variant -- the slowest possible pairing, and the enhanced one 412s on
       # every run because it wants a text-generation provider we do not run.
       occ config:app:set core ai.taskprocessing_provider_preferences \
-        --value='{"core:audio2text":"integration_openai-audio2text"}' >/dev/null
-      log "audio2text preference pinned to integration_openai-audio2text"
+        --value="{\"core:audio2text\":\"$_pref\"}" >/dev/null
+      log "audio2text preference pinned to $_pref"
 
       # Install the model INTO LocalAI. Without this Nextcloud is pointed at a
       # model that does not exist, which looks configured and fails on first
