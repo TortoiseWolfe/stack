@@ -25,7 +25,7 @@ volumes:
 configs:
   setup_sh:
     # Bump when setup.sh changes; Swarm configs are immutable.
-    name: ${SETUP_CONFIG_NAME:-localai_setup_1}
+    name: ${SETUP_CONFIG_NAME:-localai_setup_2}
     file: ./scripts/setup.sh
 
 services:
@@ -54,7 +54,7 @@ services:
       MALLOC_TRIM_THRESHOLD_: "131072"
       PARAKEET_ATT_CONTEXT: "128"
       PARAKEET_SUBSAMPLING_TILE: "1024"
-      PARAKEET_BACKEND_URI: ${PARAKEET_BACKEND_URI:-oci://ghcr.io/tortoisewolfe/parakeet-lowmem:v4.11.0-1}
+      PARAKEET_BACKEND_URI: ${PARAKEET_BACKEND_URI:-oci://ghcr.io/tortoisewolfe/parakeet-lowmem@sha256:8adc6a6553ac9f58ee63e51626e1802ade628ac1b6384ef7fbaa93da90f8928d}
       TZ: ${TZ:-America/New_York}
     networks:
       internal_network:

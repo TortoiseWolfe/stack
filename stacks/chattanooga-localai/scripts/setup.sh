@@ -1,13 +1,21 @@
 #!/bin/sh
 set -eu
 
+# Fail closed: a backend or model that did not install, or whose checksum is
+# wrong, stops the container (Swarm restarts it and retries) rather than
+# serving whatever landed.
 [ -d /backends/parakeet-lowmem ] ||
   /local-ai backends install "$PARAKEET_BACKEND_URI" parakeet-lowmem ||
-  echo "[localai] parakeet-lowmem backend install failed"
+  { echo "[localai] parakeet-lowmem backend install failed"; exit 1; }
 
 fetch() { # gallery-name file sha256
-  [ -f "/models/$2" ] && echo "$3  /models/$2" | sha256sum -c >/dev/null 2>&1 && return 0
-  /local-ai models install "$1" || echo "[localai] model $1 install failed"
+  ok() { [ -f "/models/$2" ] && echo "$3  /models/$2" | sha256sum -c >/dev/null 2>&1; }
+  ok "$@" && return 0
+  /local-ai models install "$1" || true
+  ok "$@" && return 0
+  echo "[localai] $2 missing or wrong checksum after installing $1"
+  rm -f "/models/$2"
+  exit 1
 }
 fetch parakeet-cpp-tdt_ctc-110m parakeet-cpp/tdt_ctc-110m-f16.gguf \
   7f9a6376edde6a74592ace48b2ebdc27a1ac972d0be9dfcc29e668d99381faf1
