@@ -37,12 +37,18 @@ networks:
   nextcloud_internal:
     driver: overlay
     attachable: false
+  internal_network:
+    external: true
 
 configs:
   init_sh:
     # Bump when init.sh changes; Swarm configs are immutable.
-    name: ${INIT_CONFIG_NAME:-nextcloud_init_3}
+    name: ${INIT_CONFIG_NAME:-nextcloud_init_4}
     file: ./scripts/init.sh
+  speaker_turns_patch:
+    # Same rule: bump when the patch changes or the old one keeps running.
+    name: ${SPEAKER_PATCH_CONFIG_NAME:-nextcloud_speaker_patch_1}
+    file: ./scripts/speaker-turns.patch
   opcache_ini:
     # Bump when opcache.ini changes; Swarm configs are immutable.
     name: ${OPCACHE_CONFIG_NAME:-nextcloud_opcache_1}
@@ -316,6 +322,9 @@ services:
       - source: init_sh
         target: /init.sh
         mode: 0555
+      - source: speaker_turns_patch
+        target: /speaker-turns.patch
+        mode: 0444
     volumes:
       - nextcloud_html:/var/www/html
     networks:
@@ -344,6 +353,7 @@ services:
       LOCALAI_ENABLED: ${LOCALAI_ENABLED:-true}
       LOCALAI_URL: ${LOCALAI_URL:-http://localai:8080/v1}
       LOCALAI_STT_MODEL: ${LOCALAI_STT_MODEL:-whisper-base-en-q5_1}
+      LOCALAI_API_KEY: ${LOCALAI_API_KEY:-}
       SMTP_HOST: ${SMTP_HOST:-smtp.resend.com}
       SMTP_PORT: ${SMTP_PORT:-587}
       SMTP_USER: ${SMTP_USER:-resend}
@@ -614,6 +624,8 @@ services:
       - nextcloud_internal
     deploy:
       <<: *deploy-stateless
+      # 0 when LocalAI runs in its own stack (chattanooga-localai).
+      replicas: ${LOCALAI_REPLICAS:-1}
       resources:
         limits:
           cpus: "${CPU_LIMIT_LOCALAI:-2.0}"
@@ -657,6 +669,10 @@ services:
     environment:
       UPSTREAM: ${LOCALAI_INTERNAL_URL:-http://localai:8080}
       LISTEN_PORT: "9040"
+      # With a key set the proxy refuses any caller that does not send it, which
+      # matters once the proxy sits on the shared internal_network. Nextcloud sends
+      # the same key as its Bearer token (init writes it into the speech service).
+      STT_API_KEY: ${LOCALAI_API_KEY:-}
       # Vocabulary, not sentences: an overlong prompt crowds out audio context
       # and starts leaking into the transcript.
       STT_PROMPT: ${STT_PROMPT:-Chattanooga Digital, a cooperative in Chattanooga, Tennessee. Eduity. Nextcloud. Talk. CiviCRM. Hubzilla. Collabora.}
@@ -665,6 +681,9 @@ services:
       TZ: ${TZ:-America/New_York}
     networks:
       - nextcloud_internal
+      # Reaches LocalAI in its own stack (chattanooga-localai) by the alias
+      # ${INSTANCE_NAME}-localai; set LOCALAI_INTERNAL_URL to match.
+      - internal_network
     deploy:
       <<: *deploy-stateless
       resources:

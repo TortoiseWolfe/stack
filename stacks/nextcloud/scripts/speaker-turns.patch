@@ -1,0 +1,115 @@
+--- a/lib/Service/OpenAiAPIService.php
++++ b/lib/Service/OpenAiAPIService.php
+@@ -935,7 +935,7 @@
+ 		bool $translate = true,
+ 		string $model = Application::DEFAULT_MODEL_ID,
+ 		string $language = 'default',
+-		string $responseFormat = 'verbose_json', // Verbose needed for extraction of audio duration
++		string $responseFormat = 'verbose_json', // Verbose needed for extraction of audio duration and speaker labels
+ 	): string {
+ 		$params = [];
+ 		$modelParam = $this->modelParam($service, $model, Application::DEFAULT_TRANSCRIPTION_MODEL_ID);
+@@ -995,7 +995,14 @@
+ 
+ 		// Extract audio duration from response and store it as quota usage:
+ 		if (isset($response['segments'])) {
+-			$audioDuration = intval(round(floatval(array_pop($response['segments'])['end'])));
++			$audioDuration = 0;
++			$segments = $response['segments'];
++			if (is_array($segments) && !empty($segments)) {
++				$lastSegment = end($segments);
++				if (is_array($lastSegment) && isset($lastSegment['end'])) {
++					$audioDuration = intval(round(floatval($lastSegment['end'])));
++				}
++			}
+ 
+ 			if ($audioDuration < 0) {
+ 				$this->logger->warning('Audio duration is less than 0: ' . $audioDuration);
+@@ -1014,10 +1021,74 @@
+ 				$this->logger->warning('Could not create quota usage for user: ' . $userId . ' and quota type: ' . Application::QUOTA_TYPE_TRANSCRIPTION . '. Error: ' . $e->getMessage(), ['app' => Application::APP_ID]);
+ 			}
+ 		}
++
++		if (isset($response['segments']) && is_array($response['segments'])) {
++			$transcript = $this->formatSpeakerTurns($response['segments']);
++			if ($transcript !== null) {
++				return $transcript;
++			}
++		}
+ 		return $response['text'];
+ 	}
+ 
+ 	/**
++	 * Format the segments of a verbose_json transcription as one line per speaker turn:
++	 * `[HH:MM:SS] speaker: text`. The timestamp is the start of the turn.
++	 *
++	 * Consecutive segments of the same speaker are merged into one turn. A segment
++	 * without a speaker label is a turn of its own and gets no `speaker:` prefix.
++	 *
++	 * @param array $segments the `segments` of the transcription response
++	 * @return string|null null if no segment has a speaker label (the service does
++	 *                     not do diarization) or there is no text to format
++	 */
++	private function formatSpeakerTurns(array $segments): ?string {
++		$hasSpeaker = false;
++		/** @var list<array{start: int, speaker: string, text: string}> $turns */
++		$turns = [];
++		$previousSpeaker = null;
++		foreach ($segments as $segment) {
++			if (!is_array($segment)) {
++				continue;
++			}
++			$speaker = isset($segment['speaker']) && is_scalar($segment['speaker']) ? trim((string)$segment['speaker']) : '';
++			$hasSpeaker = $hasSpeaker || $speaker !== '';
++			$text = isset($segment['text']) && is_string($segment['text']) ? trim($segment['text']) : '';
++			if ($text === '') {
++				continue;
++			}
++
++			if ($previousSpeaker === $speaker) {
++				$turns[count($turns) - 1]['text'] .= ' ' . $text;
++				continue;
++			}
++			$turns[] = [
++				'start' => max(0, (int)min(floatval($segment['start'] ?? 0), 2147483647.0)),
++				'speaker' => $speaker,
++				'text' => $text,
++			];
++			$previousSpeaker = $speaker;
++		}
++
++		if (!$hasSpeaker || empty($turns)) {
++			return null;
++		}
++
++		$lines = array_map(
++			static fn (array $turn): string => sprintf(
++				'[%02d:%02d:%02d] %s%s',
++				intdiv($turn['start'], 3600),
++				intdiv($turn['start'] % 3600, 60),
++				$turn['start'] % 60,
++				$turn['speaker'] !== '' ? $turn['speaker'] . ': ' : '',
++				$turn['text'],
++			),
++			$turns,
++		);
++		return implode("\n", $lines);
++	}
++
++	/**
+ 	 * @param string|null $userId
+ 	 * @param string $prompt
+ 	 * @param string $model
+--- a/lib/Service/ServiceConfig.php
++++ b/lib/Service/ServiceConfig.php
+@@ -338,8 +338,8 @@
+ 			// IONOS rejects audio over 10 minutes
+ 			return 9 * 60;
+ 		}
+-		// also for OpenRouter, whose upstream providers time out after 60 seconds per request
+-		return 5 * 60;
++		// one request per recording keeps speaker numbers and timestamps continuous
++		return 6 * 3600;
+ 	}
+ 
+ 	/**
