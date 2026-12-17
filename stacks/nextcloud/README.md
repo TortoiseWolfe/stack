@@ -22,6 +22,12 @@ neither needs a DNS record. Talk is the exception and needs its own.
 | `${INSTANCE_NAME}-app` | `Host(DOMAIN)` | 10 | 80 |
 | `${INSTANCE_NAME}-talk` | `Host(TALK_HOST)` | | 8081 |
 
+## LocalAI runs in its own stack
+
+`LOCALAI_REPLICAS` defaults to 0 here: speech to text runs in [chattanooga-localai](../chattanooga-localai),
+reached over `internal_network` at `LOCALAI_INTERNAL_URL`. Set it to 1 only on a stack with no separate LocalAI stack,
+never on both, because two copies on one node double the memory.
+
 ## Talk relays through the turn stack
 
 This stack runs signaling and the HPB. Relaying belongs to [turn](../turn), which has

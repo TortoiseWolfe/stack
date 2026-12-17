@@ -9,7 +9,8 @@ x-deploy-defaults: &deploy-defaults
   restart_policy:
     condition: any
     delay: 10s
-    max_attempts: 0
+    max_attempts: 10
+    window: 120s
   placement:
     constraints:
       - ${PLACEMENT_CONSTRAINT:-node.role == manager}
@@ -25,7 +26,8 @@ x-deploy-stateless: &deploy-stateless
   restart_policy:
     condition: any
     delay: 10s
-    max_attempts: 0
+    max_attempts: 10
+    window: 120s
   placement:
     constraints:
       - ${PLACEMENT_CONSTRAINT:-node.role == manager}
@@ -173,9 +175,19 @@ services:
     depends_on:
       - db
       - redis
+    # status.php answers 200 in maintenance mode too: this proves Apache and PHP are up, not that
+    # an install or upgrade has finished, which is why start_period is long.
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS -o /dev/null http://127.0.0.1/status.php"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 300s
     deploy:
       <<: *deploy-defaults
       resources:
+        reservations:
+          memory: ${MEM_RESERVE_APP:-512M}
         limits:
           memory: ${MEM_LIMIT_APP:-2G}
       labels:
@@ -207,6 +219,13 @@ services:
       - nextcloud_internal
     depends_on:
       - app
+    # crond is PID 1 here, so this proves the scheduler process is the one running, not that jobs ran.
+    healthcheck:
+      test: ["CMD-SHELL", "grep -qa crond /proc/1/cmdline"]
+      interval: 60s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
     deploy:
       <<: *deploy-defaults
       resources:
@@ -251,6 +270,15 @@ services:
       - nextcloud_internal
     depends_on:
       - app
+    # The worker recycles itself every TASKWORKER_TIMEOUT seconds and Swarm respawns it, so this only
+    # proves the worker is the process running. restart_policy window keeps those recycles from
+    # counting toward max_attempts.
+    healthcheck:
+      test: ["CMD-SHELL", "grep -qa -e taskworker.sh -e taskprocessing /proc/1/cmdline"]
+      interval: 60s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
     deploy:
       <<: *deploy-defaults
       resources:
@@ -306,6 +334,12 @@ services:
       - nextcloud_internal
     depends_on:
       - app
+    healthcheck:
+      test: ["CMD-SHELL", "grep -qa recording-share /proc/1/cmdline"]
+      interval: 60s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
     deploy:
       <<: *deploy-defaults
       resources:
@@ -397,11 +431,20 @@ services:
     networks:
       - traefik_net
       - nextcloud_internal
+    # Same probe the image ships, stated here so it is visible in the stack.
+    healthcheck:
+      test: ["CMD", "/usr/bin/coolwsd", "--probe", "--use-env-vars"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 120s
     deploy:
       <<: *deploy-stateless
       resources:
+        reservations:
+          memory: ${MEM_RESERVE_COLLABORA:-256M}
         limits:
-          memory: ${MEM_LIMIT_COLLABORA:-2G}
+          memory: ${MEM_LIMIT_COLLABORA:-2560M}
       labels:
         - "traefik.enable=true"
         - "traefik.swarm.network=${TRAEFIK_NETWORK:-traefik_net}"
@@ -425,6 +468,12 @@ services:
     networks:
       - traefik_net
       - nextcloud_internal
+    healthcheck:
+      test: ["CMD-SHELL", "nc -z 127.0.0.1 3002 || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
     deploy:
       <<: *deploy-stateless
       resources:
@@ -444,7 +493,7 @@ services:
 
   # Signaling and HPB only; relaying is the turn stack's job.
   talk:
-    image: ${TALK_IMAGE:-strangewill/aio-talk-standalone}:${TALK_VERSION:-20260428}
+    image: ${TALK_IMAGE:-nextcloud/aio-talk}:${TALK_VERSION:-20261119_161514@sha256:ed96877f3399123a56efa16f32973f22252d901460f3525c90dbf390c2cd8b3e}
     environment:
       NC_DOMAIN: ${DOMAIN:?DOMAIN not set}
       TALK_HOST: ${TALK_HOST:?TALK_HOST not set}
@@ -460,6 +509,12 @@ services:
     networks:
       - traefik_net
       - nextcloud_internal
+    healthcheck:
+      test: ["CMD", "/healthcheck.sh"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
     deploy:
       <<: *deploy-stateless
       resources:
@@ -510,9 +565,17 @@ services:
     networks:
       - traefik_net
       - nextcloud_internal
+    healthcheck:
+      test: ["CMD-SHELL", "/healthcheck.sh"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
     deploy:
-      <<: *deploy-stateless
+      <<: *deploy-defaults
       resources:
+        reservations:
+          memory: ${MEM_RESERVE_TALK_RECORDING:-256M}
         limits:
           cpus: "${CPU_LIMIT_TALK_RECORDING:-2.0}"
           memory: ${MEM_LIMIT_TALK_RECORDING:-2G}
@@ -622,11 +685,22 @@ services:
       - localai_backends:/backends
     networks:
       - nextcloud_internal
+    # The image ships this check; stated here with a start_period that covers the first backend download.
+    healthcheck:
+      test: ["CMD-SHELL", "/healthcheck.sh"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 600s
     deploy:
-      <<: *deploy-stateless
-      # 0 when LocalAI runs in its own stack (chattanooga-localai).
-      replicas: ${LOCALAI_REPLICAS:-1}
+      <<: *deploy-defaults
+      # 0 by default: LocalAI runs in its own stack (chattanooga-localai), and two copies
+      # must never run side by side on one node. Set LOCALAI_REPLICAS=1 only on a stack
+      # that has no separate LocalAI stack.
+      replicas: ${LOCALAI_REPLICAS:-0}
       resources:
+        reservations:
+          memory: ${MEM_RESERVE_LOCALAI:-1G}
         limits:
           cpus: "${CPU_LIMIT_LOCALAI:-2.0}"
           # whisper loads the audio as float32: an hour of 16 kHz mono is about
@@ -650,7 +724,7 @@ services:
   # It splices one extra multipart part onto the front of the body rather than
   # parsing and rebuilding it, so it cannot corrupt the audio payload.
   stt-proxy:
-    image: ${STT_PROXY_IMAGE:-python}:${STT_PROXY_PYTHON_VERSION:-3.13-alpine}
+    image: ${STT_PROXY_IMAGE:-python}:${STT_PROXY_PYTHON_VERSION:-3.13-alpine@sha256:2d9aefe2fef018a7eb2c13064c89c71929800fd2e5dccdbf52ea5da5bb8d929a}
     # ffmpeg is what makes this a transcoder rather than a relay. Installed at
     # start rather than baked into an image, because building and hosting one for
     # sixty lines of Python costs more than it saves. If the install fails the
@@ -684,6 +758,14 @@ services:
       # Reaches LocalAI in its own stack (chattanooga-localai) by the alias
       # ${INSTANCE_NAME}-localai; set LOCALAI_INTERNAL_URL to match.
       - internal_network
+    # Unhealthy when ffmpeg is missing (the apk install at start failed) or the port is closed, so Swarm
+    # retries the install instead of leaving a proxy that cannot transcode.
+    healthcheck:
+      test: ["CMD-SHELL", "command -v ffmpeg >/dev/null && python3 -c \"import socket; socket.create_connection(('127.0.0.1', 9040), 3)\""]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 90s
     deploy:
       <<: *deploy-stateless
       resources:
