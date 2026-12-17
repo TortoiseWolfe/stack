@@ -1,0 +1,68 @@
+x-deploy-defaults: &deploy-defaults
+  replicas: 1
+  update_config:
+    order: stop-first
+    parallelism: 1
+    delay: 5s
+    failure_action: rollback
+    monitor: 60s
+  restart_policy:
+    condition: any
+    delay: 10s
+    max_attempts: 0
+  placement:
+    constraints:
+      - ${PLACEMENT_CONSTRAINT:-node.role == manager}
+
+networks:
+  internal_network:
+    external: true
+
+volumes:
+  localai_models:
+  localai_backends:
+
+configs:
+  setup_sh:
+    # Bump when setup.sh changes; Swarm configs are immutable.
+    name: ${SETUP_CONFIG_NAME:-localai_setup_1}
+    file: ./scripts/setup.sh
+
+services:
+  localai:
+    image: localai/localai:${LOCALAI_VERSION:?LOCALAI_VERSION not set}
+    entrypoint: ["/bin/sh", "/setup.sh"]
+    configs:
+      - source: setup_sh
+        target: /setup.sh
+        mode: 0555
+    volumes:
+      - localai_models:/models
+      - localai_backends:/backends
+    environment:
+      LOCALAI_API_KEY: ${LOCALAI_API_KEY:?LOCALAI_API_KEY not set}
+      LOCALAI_MODELS_PATH: /models
+      LOCALAI_THREADS: ${LOCALAI_THREADS:-2}
+      LOCALAI_CONTEXT_SIZE: "512"
+      LOCALAI_UPLOAD_LIMIT: ${LOCALAI_UPLOAD_LIMIT:-512}
+      LOCALAI_LOG_LEVEL: ${LOCALAI_LOG_LEVEL:-info}
+      LOCALAI_WATCHDOG_IDLE: "true"
+      LOCALAI_WATCHDOG_IDLE_TIMEOUT: ${LOCALAI_WATCHDOG_IDLE_TIMEOUT:-5m}
+      LOCALAI_SINGLE_ACTIVE_BACKEND: "true"
+      GOMEMLIMIT: 1GiB
+      MALLOC_ARENA_MAX: "2"
+      MALLOC_TRIM_THRESHOLD_: "131072"
+      PARAKEET_ATT_CONTEXT: "128"
+      PARAKEET_SUBSAMPLING_TILE: "1024"
+      PARAKEET_BACKEND_URI: ${PARAKEET_BACKEND_URI:-oci://ghcr.io/tortoisewolfe/parakeet-lowmem:v4.11.0-1}
+      TZ: ${TZ:-America/New_York}
+    networks:
+      internal_network:
+        aliases:
+          - ${INSTANCE_NAME:?INSTANCE_NAME not set}-localai
+    deploy:
+      <<: *deploy-defaults
+      resources:
+        limits:
+          cpus: "${CPU_LIMIT_LOCALAI:-2.0}"
+          memory: ${MEM_LIMIT_LOCALAI:-2560M}
