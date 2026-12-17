@@ -9,7 +9,8 @@ x-deploy-defaults: &deploy-defaults
   restart_policy:
     condition: any
     delay: 10s
-    max_attempts: 0
+    max_attempts: 10
+    window: 120s
   placement:
     constraints:
       - ${PLACEMENT_CONSTRAINT:-node.role == manager}
@@ -60,9 +61,18 @@ services:
       internal_network:
         aliases:
           - ${INSTANCE_NAME:?INSTANCE_NAME not set}-localai
+    # The image ships this check. The first start downloads the speech model, so start_period is long.
+    healthcheck:
+      test: ["CMD-SHELL", "/healthcheck.sh"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 1800s
     deploy:
       <<: *deploy-defaults
       resources:
+        reservations:
+          memory: ${MEM_RESERVE_LOCALAI:-1G}
         limits:
           cpus: "${CPU_LIMIT_LOCALAI:-2.0}"
           memory: ${MEM_LIMIT_LOCALAI:-2560M}
