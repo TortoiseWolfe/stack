@@ -667,6 +667,10 @@ services:
     environment:
       UPSTREAM: ${LOCALAI_INTERNAL_URL:-http://localai:8080}
       LISTEN_PORT: "9040"
+      # With a key set the proxy refuses any caller that does not send it, which
+      # matters once the proxy sits on the shared internal_network. Nextcloud sends
+      # the same key as its Bearer token (init writes it into the speech service).
+      STT_API_KEY: ${LOCALAI_API_KEY:-}
       # Vocabulary, not sentences: an overlong prompt crowds out audio context
       # and starts leaking into the transcript.
       STT_PROMPT: ${STT_PROMPT:-Chattanooga Digital, a cooperative in Chattanooga, Tennessee. Eduity. Nextcloud. Talk. CiviCRM. Hubzilla. Collabora.}
