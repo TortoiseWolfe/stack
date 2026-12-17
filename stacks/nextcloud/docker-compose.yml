@@ -624,6 +624,8 @@ services:
       - nextcloud_internal
     deploy:
       <<: *deploy-stateless
+      # 0 when LocalAI runs in its own stack (chattanooga-localai).
+      replicas: ${LOCALAI_REPLICAS:-1}
       resources:
         limits:
           cpus: "${CPU_LIMIT_LOCALAI:-2.0}"
