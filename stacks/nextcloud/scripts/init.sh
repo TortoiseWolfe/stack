@@ -376,9 +376,15 @@ if [ "$TALK_ENABLED" = true ]; then
       # model it uses is the service's stt_models entry, not default_stt_model_id.
       # The provider id carries both, so the preference follows the same value.
       _svcs=$(occ config:app:get integration_openai services --default-value='[]')
-      _new=$(printf '%s' "$_svcs" | M="${LOCALAI_STT_MODEL:-whisper-base-en-q5_1}" php -r '
+      _new=$(printf '%s' "$_svcs" | M="${LOCALAI_STT_MODEL:-whisper-base-en-q5_1}" K="${LOCALAI_API_KEY:-}" php -r '
         $s = json_decode(stream_get_contents(STDIN), true);
-        foreach ($s as &$x) { if (!empty($x["stt_enabled"])) { $x["stt_models"] = [getenv("M")]; } }
+        foreach ($s as &$x) {
+          if (!empty($x["stt_enabled"])) {
+            $x["stt_models"] = [getenv("M")];
+            // LocalAI in its own stack requires a key; the proxy forwards the one Nextcloud sends.
+            if (getenv("K") !== "") { $x["api_key"] = getenv("K"); }
+          }
+        }
         echo json_encode($s);')
       occ config:app:set integration_openai services --value="$_new" >/dev/null
       _sid=$(printf '%s' "$_new" | php -r '
@@ -398,7 +404,9 @@ if [ "$TALK_ENABLED" = true ]; then
       # use. Idempotent: LocalAI no-ops if it is already present.
       _lm=${LOCALAI_STT_MODEL:-whisper-base-en-q5_1}
       _lb=$(printf '%s' "${LOCALAI_URL:-http://localai:8080/v1}" | sed 's#/v1$##')
-      if curl -sf -m 20 "$_lb/v1/models" 2>/dev/null | grep -q "$_lm"; then
+      if [ -n "${LOCALAI_API_KEY:-}" ]; then
+        log "LocalAI runs in its own stack; it installs $_lm itself"
+      elif curl -sf -m 20 "$_lb/v1/models" 2>/dev/null | grep -q "$_lm"; then
         log "LocalAI model $_lm already installed"
       elif curl -sf -m 30 -X POST "$_lb/models/apply" \
              -H 'Content-Type: application/json' -d "{\"id\":\"$_lm\"}" >/dev/null 2>&1; then
