@@ -378,11 +378,16 @@ if [ "$TALK_ENABLED" = true ]; then
       _svcs=$(occ config:app:get integration_openai services --default-value='[]')
       _new=$(printf '%s' "$_svcs" | M="${LOCALAI_STT_MODEL:-whisper-base-en-q5_1}" K="${LOCALAI_API_KEY:-}" php -r '
         $s = json_decode(stream_get_contents(STDIN), true);
+        require_once "/var/www/html/lib/base.php";
         foreach ($s as &$x) {
           if (!empty($x["stt_enabled"])) {
             $x["stt_models"] = [getenv("M")];
             // LocalAI in its own stack requires a key; the proxy forwards the one Nextcloud sends.
-            if (getenv("K") !== "") { $x["api_key"] = getenv("K"); }
+            // integration_openai reads api_key through ICrypto, so a plain value fails to decrypt
+            // and Nextcloud then sends no key at all (the proxy answers 401).
+            if (getenv("K") !== "") {
+              $x["api_key"] = OC::$server->get(OCP\Security\ICrypto::class)->encrypt(getenv("K"));
+            }
           }
         }
         echo json_encode($s);')
