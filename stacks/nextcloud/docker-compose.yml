@@ -71,6 +71,14 @@ configs:
     # Same rule: bump when the script changes or the old one keeps running.
     name: ${RECORDING_SHARE_SH_CONFIG_NAME:-nextcloud_recording_share_sh_1}
     file: ./scripts/recording-share.sh
+  recorder_participant_py:
+    # Same rule. Replaces the recorder's Participant.py (who is speaking, ticket 66).
+    name: ${RECORDER_PARTICIPANT_CONFIG_NAME:-nextcloud_recorder_participant_1}
+    file: ./scripts/recorder/Participant.py
+  recorder_service_py:
+    # Same rule. Replaces the recorder's Service.py (writes the speaking log into the audio file).
+    name: ${RECORDER_SERVICE_CONFIG_NAME:-nextcloud_recorder_service_1}
+    file: ./scripts/recorder/Service.py
 
 volumes:
   localai_backends:
@@ -567,6 +575,17 @@ services:
       RECORDING_SECRET: ${RECORDING_SECRET:?RECORDING_SECRET not set}
       AIO_LOG_LEVEL: ${TALK_LOG_LEVEL:-info}
       TZ: ${TZ:-America/New_York}
+    # Two patched files over the image's own, so a call's recording carries who
+    # was speaking and when (ticket 66). The path holds the image's Python
+    # version: re-check it whenever TALK_RECORDING_VERSION changes, and take the
+    # files from the new image first.
+    configs:
+      - source: recorder_participant_py
+        target: /usr/local/lib/python3.14/site-packages/nextcloud/talk/recording/Participant.py
+        mode: 0444
+      - source: recorder_service_py
+        target: /usr/local/lib/python3.14/site-packages/nextcloud/talk/recording/Service.py
+        mode: 0444
     networks:
       - traefik_net
       - nextcloud_internal
