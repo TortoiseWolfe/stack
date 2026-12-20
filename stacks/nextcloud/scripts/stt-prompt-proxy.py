@@ -249,6 +249,7 @@ class Handler(BaseHTTPRequestHandler):
                   and "boundary=" in ctype)
 
         tmpdir = None
+        self._events = None      # one connection can carry many requests; never carry names across
         try:
             if is_stt and length > 0:
                 tmpdir = tempfile.mkdtemp(prefix="stt-", dir=TMPDIR)
@@ -278,6 +279,7 @@ class Handler(BaseHTTPRequestHandler):
             except Exception:                          # noqa: BLE001
                 pass
         finally:
+            self._events = None
             if tmpdir:
                 shutil.rmtree(tmpdir, ignore_errors=True)
 
