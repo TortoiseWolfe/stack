@@ -28,6 +28,7 @@ cost as a two-minute one.
 """
 import hmac
 import http.client
+import json
 import os
 import re
 import shutil
@@ -53,12 +54,109 @@ MAX_RESPONSE = int(os.environ.get("STT_MAX_RESPONSE", str(32 * 1024 * 1024)))
 # the 30 minutes that silently bounded the first version.
 UPSTREAM_TIMEOUT = int(os.environ.get("STT_UPSTREAM_TIMEOUT", "14400"))
 FFMPEG = os.environ.get("FFMPEG_BIN", "ffmpeg")
+FFPROBE = os.environ.get("FFPROBE_BIN", "ffprobe")
 FFMPEG_TIMEOUT = int(os.environ.get("STT_FFMPEG_TIMEOUT", "3600"))
 TMPDIR = os.environ.get("STT_TMPDIR", "/tmp")
 # Access key. When set, a request must carry "Authorization: Bearer <key>" or it
 # gets 401 before any of its body is read, so a keyless caller costs no processor
 # time once the proxy has a public name. Unset keeps the old open behaviour.
 API_KEY = os.environ.get("STT_API_KEY", "").strip()
+
+
+# ---- speaker names (card 113, ticket 66) ---------------------------------------
+# The recorder writes who was speaking and when into the recording as one tag,
+# SPEAKING: {"v":1,"ev":[[seconds, "display name", 1 starts / 0 stops], ...]}.
+# LocalAI labels voices "0", "1", ... from the sound alone. For each label we
+# add up how long its segments overlap each name's speaking time and give the
+# label the name it overlaps most. A label with no clear winner keeps its
+# number, so a missing or odd log changes nothing.
+NAME_PAD = float(os.environ.get("STT_NAME_PAD", "0.6"))        # seconds of slack either side
+NAME_MIN_OVERLAP = float(os.environ.get("STT_NAME_MIN_OVERLAP", "2.0"))   # seconds a label must share with its name
+NAME_MIN_SHARE = float(os.environ.get("STT_NAME_MIN_SHARE", "0.6"))       # share of the label's named time
+NAME_MAX_LEN = 60
+
+
+def _clean_name(name):
+    name = re.sub(r"[\x00-\x1f\x7f:\s]+", " ", str(name)).strip()
+    return name[:NAME_MAX_LEN].strip()
+
+
+def speaking_intervals(events, end_of_audio):
+    """[[sec, name, 1|0], ...] -> {name: [[start, end], ...]}, padded by NAME_PAD."""
+    open_at, out = {}, {}
+    for ev in sorted((e for e in events if isinstance(e, (list, tuple)) and len(e) == 3),
+                     key=lambda e: float(e[0])):
+        t, name, flag = float(ev[0]), _clean_name(ev[1]), int(ev[2])
+        if not name:
+            continue
+        if flag and name not in open_at:
+            open_at[name] = t
+        elif not flag and name in open_at:
+            out.setdefault(name, []).append([open_at.pop(name), t])
+    for name, t in open_at.items():
+        out.setdefault(name, []).append([t, end_of_audio])
+    return {n: [[max(0.0, a - NAME_PAD), b + NAME_PAD] for a, b in iv] for n, iv in out.items()}
+
+
+def _overlap(a0, a1, intervals):
+    return sum(max(0.0, min(a1, b1) - max(a0, b0)) for b0, b1 in intervals)
+
+
+def name_the_speakers(response, events):
+    """Swap speaker labels in a verbose_json transcription for names. Returns (response, mapping)."""
+    segments = response.get("segments") if isinstance(response, dict) else None
+    if not isinstance(segments, list) or not events:
+        return response, {}
+    ends = [float(sg.get("end") or 0) for sg in segments if isinstance(sg, dict)]
+    iv = speaking_intervals(events, max(ends) if ends else 0.0)
+    if not iv:
+        return response, {}
+    score = {}          # label -> {name: seconds}
+    for sg in segments:
+        if not isinstance(sg, dict) or sg.get("speaker") in (None, ""):
+            continue
+        label = str(sg["speaker"])
+        a0, a1 = float(sg.get("start") or 0), float(sg.get("end") or 0)
+        for name, spans in iv.items():
+            score.setdefault(label, {}).setdefault(name, 0.0)
+            score[label][name] += _overlap(a0, a1, spans)
+    pairs = sorted(((sec, label, name) for label, d in score.items() for name, sec in d.items()), reverse=True)
+    mapping, used = {}, set()
+    for sec, label, name in pairs:
+        if label in mapping or name in used or sec < NAME_MIN_OVERLAP:
+            continue
+        total = sum(score[label].values())
+        if total <= 0 or sec / total < NAME_MIN_SHARE:
+            continue
+        mapping[label] = name
+        used.add(name)
+    for sg in segments:
+        if isinstance(sg, dict) and sg.get("speaker") not in (None, ""):
+            nm = mapping.get(str(sg["speaker"]))
+            if nm:
+                sg["speaker"] = nm
+    return response, mapping
+
+
+def read_speaking_tag(path):
+    """The recorder's SPEAKING tag as a list of events, or [] when there is none."""
+    try:
+        r = subprocess.run([FFPROBE, "-v", "error", "-show_entries", "format_tags:stream_tags", "-of", "json", path],
+                           capture_output=True, timeout=120)
+        info = json.loads(r.stdout or b"{}")
+    except Exception:                                   # noqa: BLE001
+        return []
+    tags = dict(info.get("format", {}).get("tags", {}))
+    for st in info.get("streams", []):
+        tags.update(st.get("tags", {}))
+    for k, v in tags.items():
+        if k.upper() == "SPEAKING":
+            try:
+                data = json.loads(v)
+                return data.get("ev", []) if data.get("v") == 1 else []
+            except Exception:                           # noqa: BLE001
+                return []
+    return []
 
 
 def key_ok(header_value):
@@ -217,6 +315,8 @@ class Handler(BaseHTTPRequestHandler):
         if not os.path.exists(media):
             raise IOError("no file part found in the upload")
         before = os.path.getsize(media)
+        self._events = read_speaking_tag(media)
+        log("  speaking tag: %d changes" % len(self._events))
         after = self._transcode(media, wav)
         log("  transcoded %d -> %d bytes (%.1f%% of original)"
             % (before, after, after * 100.0 / max(before, 1)))
@@ -265,6 +365,15 @@ class Handler(BaseHTTPRequestHandler):
             payload = resp.read(MAX_RESPONSE + 1)
             if len(payload) > MAX_RESPONSE:
                 raise IOError("upstream response exceeded %d bytes" % MAX_RESPONSE)
+            events = getattr(self, "_events", None)
+            if events and resp.status == 200:
+                try:
+                    doc, mapping = name_the_speakers(json.loads(payload), events)
+                    if mapping:
+                        payload = json.dumps(doc, ensure_ascii=False).encode("utf-8")
+                    log("  speaker names: %d of the labels named (%s)" % (len(mapping), ", ".join(sorted(mapping.values()))[:200]))
+                except Exception as exc:                # noqa: BLE001
+                    log("  speaker names skipped: %s" % exc)
         finally:
             try:
                 conn.close()

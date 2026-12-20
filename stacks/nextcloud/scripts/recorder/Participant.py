@@ -544,7 +544,7 @@ class Participant():
         if (!window.__speakWatch) {
             const log = []
             const state = {}
-            const diag = { samples: 0, tiles: 0, classHits: 0, modelHits: 0, modelNames: 0 }
+            const diag = { samples: 0, tiles: 0, classHits: 0, modelHits: 0, modelNames: 0, snaps: [] }
             const modelOf = (el) => {
                 let c = el.__vueParentComponent
                 for (let i = 0; c && i < 6; i++, c = c.parent) {
@@ -580,6 +580,20 @@ class Participant():
                         seen[name] = !!seen[name] || byClass || byModel
                     })
                     diag.samples++
+                    if (diag.samples % 40 === 1 && diag.snaps.length < 30) {
+                        // temporary look at the page for the first staging proof; removed before production
+                        const cls = (q) => Array.from(document.querySelectorAll(q)).slice(0, 6).map((e) => String(e.className).slice(0, 90))
+                        diag.snaps.push({
+                            n: diag.samples,
+                            vc: cls('.video-container'),
+                            names: Array.from(document.querySelectorAll('.participant-name')).map((e) => e.textContent.trim().slice(0, 30)),
+                            speakingEls: document.querySelectorAll('[class*=speaking]').length,
+                            videos: document.querySelectorAll('video').length,
+                            audios: document.querySelectorAll('audio').length,
+                            wrap: cls('[class*=call-view], [class*=grid], [class*=wrapper], [class*=stripe], [class*=promoted]'),
+                            title: document.title.slice(0, 40),
+                        })
+                    }
                     diag.tiles = Object.keys(seen).length
                     for (const n in seen) {
                         if (seen[n] !== !!state[n]) {
