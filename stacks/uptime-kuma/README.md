@@ -31,7 +31,18 @@ network can still reach port 3001 directly and skip the allowlist.
 The allowlist matches the address Traefik sees. Behind a load balancer that is
 the balancer's address unless Traefik trusts the forwarded header or the
 balancer speaks proxy protocol. Before relying on the list, request the UI
-from an address outside it and confirm the answer is 403.
+from an address outside it and confirm the answer is 403. If every request gets
+403 even from an allowed address, Traefik sees the balancer's address: ask
+which header the balancer adds and set `ADMIN_IP_DEPTH=1` (default `0`).
+
+## Undo
+
+- Close the admin side at once, keep the status page: redeploy with
+  `ADMIN_CIDRS=127.0.0.1/32`. Nothing is lost.
+- Take Kuma off completely: remove the stack in Portainer. The volume
+  `kuma_data` stays on its node until someone removes it, so a redeploy of
+  the same stack comes back with its monitors and admin account. The DNS
+  record and certificate can stay.
 
 ## Behind Authentik (optional)
 
