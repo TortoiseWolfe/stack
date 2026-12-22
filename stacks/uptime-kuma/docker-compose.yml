@@ -1,5 +1,6 @@
-# The first visitor creates the admin account, so deploy with ADMIN_CIDRS=127.0.0.1/32 (nobody can reach the admin side),
-# create the account from inside the container, then set ADMIN_CIDRS=0.0.0.0/0,::/0 and redeploy: Kuma's own sign-in guards the admin side.
+# The admin side answers only the addresses in ADMIN_CIDRS, then Kuma's own sign-in. The first visitor creates the admin
+# account, so deploy with ADMIN_CIDRS=127.0.0.1/32 (nobody can reach it), create the account from inside the container,
+# then set ADMIN_CIDRS to the real list and redeploy. Authentik's sign-in on top is optional (ADMIN_EXTRA_MIDDLEWARES).
 # The status page paths are always public (second router below).
 networks:
   traefik_net:
@@ -50,9 +51,15 @@ services:
         - "traefik.http.routers.${INSTANCE_NAME}.entrypoints=${TRAEFIK_ENTRYPOINT:-websecure}"
         - "traefik.http.routers.${INSTANCE_NAME}.tls=true"
         - "traefik.http.routers.${INSTANCE_NAME}.tls.certresolver=${TRAEFIK_CERT_RESOLVER:-le}"
-        - "traefik.http.routers.${INSTANCE_NAME}.middlewares=${INSTANCE_NAME}-ipallow"
+        - "traefik.http.routers.${INSTANCE_NAME}.middlewares=${INSTANCE_NAME}-ipallow${ADMIN_EXTRA_MIDDLEWARES:-}"
         - "traefik.http.middlewares.${INSTANCE_NAME}-ipallow.ipallowlist.sourcerange=${ADMIN_CIDRS:?ADMIN_CIDRS not set}"
+        # 0 means Traefik judges the address it is connected to. Set ADMIN_IP_DEPTH=1 only if a balancer in front adds the
+        # visitor to X-Forwarded-For and Traefik otherwise sees the balancer's address.
+        - "traefik.http.middlewares.${INSTANCE_NAME}-ipallow.ipallowlist.ipstrategy.depth=${ADMIN_IP_DEPTH:-0}"
         - "traefik.http.routers.${INSTANCE_NAME}.service=${INSTANCE_NAME}"
+        - "traefik.http.middlewares.${INSTANCE_NAME}-authentik.forwardauth.address=${AUTH_ADDRESS:-http://authentik-server:9000}/outpost.goauthentik.io/auth/traefik"
+        - "traefik.http.middlewares.${INSTANCE_NAME}-authentik.forwardauth.trustForwardHeader=true"
+        - "traefik.http.middlewares.${INSTANCE_NAME}-authentik.forwardauth.authResponseHeaders=X-authentik-username,X-authentik-groups,X-authentik-email"
         - "traefik.http.services.${INSTANCE_NAME}.loadbalancer.server.port=3001"
         # The public status page: no allowlist, so members, Greg and William can read it. Only the status page's own paths;
         # the dashboard, settings and sign-in stay on the router above.
