@@ -61,7 +61,7 @@ configs:
     file: ./scripts/stt-prompt-proxy.py
   share_recordings_php:
     # Same rule: bump when the script changes or the old one keeps running.
-    name: ${SHARE_RECORDINGS_CONFIG_NAME:-nextcloud_share_recordings_2}
+    name: ${SHARE_RECORDINGS_CONFIG_NAME:-nextcloud_share_recordings_3}
     file: ./scripts/share-recordings.php
   taskworker_sh:
     # Same rule: bump when the script changes or the old one keeps running.
