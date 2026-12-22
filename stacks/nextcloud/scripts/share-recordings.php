@@ -51,8 +51,6 @@ if (method_exists($request, 'setUrlParameters')) {
     fwrite(STDERR, "WARNING: cannot set _route, expect duplicate chat messages\n");
 }
 
-use OCP\Share\IShare;
-
 $apply  = in_array('--apply', $argv, true);
 
 // Off switch. This posts files into conversations, so there has to be a way to
@@ -65,7 +63,7 @@ $minAgeEnv = getenv('STT_SHARE_MIN_AGE');
 // Not `?: 120` -- "0" is falsy, so that silently ignores an explicit zero.
 $minAge = ($minAgeEnv === false || $minAgeEnv === '') ? 120 : (int)$minAgeEnv;
 
-$sm  = \OC::$server->get(\OCP\Share\IManager::class);
+$roomShares = \OC::$server->get(\OCA\Talk\Share\RoomShareProvider::class);
 $um  = \OC::$server->get(\OCP\IUserManager::class);
 $rf  = \OC::$server->get(\OCP\Files\IRootFolder::class);
 $log = \OC::$server->get(\Psr\Log\LoggerInterface::class);
@@ -80,7 +78,7 @@ $now = time();
 $shared = 0; $already = 0; $tooNew = 0; $examined = 0; $failed = 0;
 
 $um->callForSeenUsers(function (\OCP\IUser $user) use (
-    $rf, $sm, $roomManager, $partService, $recService, $log,
+    $rf, $roomShares, $roomManager, $partService, $recService, $log,
     $apply, $minAge, $now, &$shared, &$already, &$tooNew, &$examined, &$failed
 ) {
     $uid = $user->getUID();
@@ -115,8 +113,10 @@ $um->callForSeenUsers(function (\OCP\IUser $user) use (
                     continue;
                 }
 
+                // Talk refuses a second share of a file into a room whoever made
+                // the first, so look at every account's shares, not only $uid's.
                 $isShared = false;
-                foreach ($sm->getSharesBy($uid, IShare::TYPE_ROOM, $node, false, -1, 0) as $s) {
+                foreach ($roomShares->getSharesByPath($node) as $s) {
                     if ($s->getSharedWith() === $token) { $isShared = true; break; }
                 }
                 if ($isShared) { $already++; continue; }
