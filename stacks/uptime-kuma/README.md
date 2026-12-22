@@ -37,20 +37,21 @@ from an address outside it and confirm the answer is 403.
 
 The admin router also runs a `forwardauth` middleware (`${INSTANCE_NAME}-authentik`)
 that asks Authentik before anything reaches the dashboard, so an unknown
-visitor is sent to Authentik's sign-in and only the `authentik Admins` group
-gets through. `AUTH_ADDRESS` has no default: it is the address Traefik uses to
+visitor is sent to Authentik's sign-in and only the group bound to the
+application gets through. `AUTH_SERVICE` is Authentik's Traefik service name
+(its `INSTANCE_NAME`). `AUTH_ADDRESS` has no default: it is the address Traefik uses to
 reach Authentik's server on the shared network (for example
 `http://authentik-server:9000`), and a redeploy that forgets it fails. Authentik's server must be on `traefik_net` for Traefik to reach it.
 
 Set it up in this order:
 
 1. Authentik is running with a forward-auth proxy provider for the Kuma
-   hostname (domain-level, cookie domain the parent domain), an application
-   limited to the `authentik Admins` group, and that provider attached to the
+   hostname (single application, external host `https://${DOMAIN}`), an
+   application limited to one group, and that provider attached to the
    embedded outpost with its `authentik_host` set to Authentik's public
    address. Restart Authentik's server service once after the outpost setting
    changes, or redirects point at `http://localhost`.
-2. Deploy this stack with `AUTH_ADDRESS` set and `ADMIN_CIDRS=127.0.0.1/32`,
+2. Deploy this stack with `AUTH_ADDRESS` and `AUTH_SERVICE` set and `ADMIN_CIDRS=127.0.0.1/32`,
    create the Kuma admin account from inside the container (First deploy
    step 2), then redeploy with `ADMIN_CIDRS=0.0.0.0/0,::/0`.
 
