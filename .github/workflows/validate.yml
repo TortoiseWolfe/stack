@@ -11,3 +11,27 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: ./scripts/validate.sh
+
+  share-recordings:
+    runs-on: ubuntu-latest
+    env:
+      # The last commit without the fix. The test has to fail on its script.
+      BEFORE: b05d1d8a5b06e5463744ba0102d12de7dd1a239e
+      RUN: docker run --rm --network none -v ${{ github.workspace }}/stacks/nextcloud/scripts:/s:ro php:8.4-cli
+    steps:
+      - uses: actions/checkout@v4
+      - name: syntax check
+        run: |
+          for f in share-recordings.php test_share_recordings.php test_share_recordings_stub.php; do
+            $RUN php -l "/s/$f"
+          done
+      - name: without the fix (must fail)
+        run: |
+          git fetch -q --depth=1 origin "$BEFORE"
+          git show "$BEFORE:stacks/nextcloud/scripts/share-recordings.php" > stacks/nextcloud/scripts/before.php
+          code=0
+          $RUN php /s/test_share_recordings.php /s/before.php || code=$?
+          echo "exit code $code (1 means the old script fails the test)"
+          test "$code" -eq 1
+      - name: with the fix (must pass)
+        run: $RUN php /s/test_share_recordings.php

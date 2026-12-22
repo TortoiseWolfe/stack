@@ -99,6 +99,11 @@ namespace {
                     public function shareToChat($room, $uid, $file, $time) {
                         $s = state();
                         $s['calls']++;
+                        // A real failure, not a duplicate share.
+                        if (in_array($file, $s['broken'] ?? [], true)) {
+                            save($s);
+                            throw new \Exception('Storage unavailable', 500);
+                        }
                         $taken = (bool) shares_of($file);
                         if (!$taken) { $s['shares'][] = ['file' => $file, 'room' => 'room1', 'by' => $uid]; }
                         save($s);

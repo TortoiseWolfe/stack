@@ -41,7 +41,19 @@ function check(string $what, int $calls, int $errors, int $shares): void {
 
 start(['ada' => [1]]);
 cycles(5);
-check('one account, 5 cycles', 1, 0, 1);
+check('not shared yet: shared once, 5 cycles', 1, 0, 1);
+
+start(['ada' => [1]]);
+$s = load();
+$s['broken'] = [1];
+store($s);
+cycles(3);
+check('real sharing error reaches the log, 3 cycles', 3, 3, 0);
+$s = load();
+$s['broken'] = [];
+store($s);
+cycles(1);
+check('error clears, recording gets shared', 4, 3, 1);
 
 start(['ada' => [1], 'bo' => [1]]);
 cycles(5);
