@@ -57,7 +57,7 @@ configs:
     file: ./files/opcache.ini
   stt_proxy_py:
     # Same rule: bump when the proxy script changes or the old one keeps running.
-    name: ${STT_PROXY_CONFIG_NAME:-nextcloud_stt_proxy_names2}
+    name: ${STT_PROXY_CONFIG_NAME:-nextcloud_stt_proxy_names3}
     file: ./scripts/stt-prompt-proxy.py
   share_recordings_php:
     # Same rule: bump when the script changes or the old one keeps running.
@@ -73,7 +73,7 @@ configs:
     file: ./scripts/recording-share.sh
   recorder_participant_py:
     # Same rule. Replaces the recorder's Participant.py (who is speaking, ticket 66).
-    name: ${RECORDER_PARTICIPANT_CONFIG_NAME:-nextcloud_recorder_participant_3}
+    name: ${RECORDER_PARTICIPANT_CONFIG_NAME:-nextcloud_recorder_participant_4}
     file: ./scripts/recorder/Participant.py
   recorder_service_py:
     # Same rule. Replaces the recorder's Service.py (writes the speaking log into the audio file).

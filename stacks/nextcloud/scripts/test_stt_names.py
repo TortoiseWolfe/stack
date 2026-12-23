@@ -36,12 +36,32 @@ class Names(unittest.TestCase):
         self.assertEqual(mapping, {})
         self.assertEqual(out["segments"][0]["speaker"], "0")
 
-    def test_unclear_label_keeps_number(self):
-        # label 0 talks half in Ann's time and half in Bob's: no clear winner
+    def test_two_people_under_one_label_are_named_per_line(self):
         doc = {"segments": [seg(1, 9, "0"), seg(11, 19, "0")]}
         out, mapping = proxy.name_the_speakers(doc, EVENTS)
         self.assertEqual(mapping, {})
+        self.assertEqual([s["speaker"] for s in out["segments"]], ["Ann", "Bob"])
+
+    def test_line_nobody_was_heard_in_keeps_number(self):
+        doc = {"segments": [seg(40, 48, "0")]}
+        out, _ = proxy.name_the_speakers(doc, EVENTS + [[31.0, "Ann", 1], [32.0, "Ann", 0]])
         self.assertEqual(out["segments"][0]["speaker"], "0")
+
+    def test_three_voices_talking_over_each_other(self):
+        events = [[0.0, "Ann", 1], [10.0, "Ann", 0], [7.0, "Bob", 1], [20.0, "Bob", 0],
+                  [18.0, "Cam", 1], [30.0, "Cam", 0]]
+        doc = {"segments": [seg(0, 9, "0"), seg(9, 19, "1"), seg(19, 30, "1")]}
+        out, _ = proxy.name_the_speakers(doc, events)
+        self.assertEqual([s["speaker"] for s in out["segments"]], ["Ann", "Bob", "Cam"])
+
+    def test_words_are_untouched(self):
+        doc = {"segments": [dict(seg(1, 9, "0"), text="the exact words")]}
+        out, _ = proxy.name_the_speakers(doc, EVENTS)
+        self.assertEqual(out["segments"][0]["text"], "the exact words")
+
+    def test_repeated_events_are_not_counted_twice(self):
+        iv = proxy.speaking_intervals([[1.0, "Ann", 1], [2.0, "Ann", 0], [2.5, "Ann", 1], [4.0, "Ann", 0]], 10.0)
+        self.assertEqual(len(iv["Ann"]), 1)
 
     def test_one_name_never_goes_to_two_labels(self):
         doc = {"segments": [seg(1, 5, "0"), seg(5, 9, "1")]}
