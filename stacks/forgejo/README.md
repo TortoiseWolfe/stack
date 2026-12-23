@@ -53,6 +53,23 @@ Every `FORGEJO__section__KEY` variable is rewritten into `app.ini` on each start
 a setting changed in the admin UI that is also set here reverts on restart. The
 secret key is read from the environment too, so it is never written to a file we track.
 
+## Build runner
+
+One `runner` service, off by default. Jobs run inside its container (label
+`ubuntu-latest`), which has git, Node and the Docker command line but no Docker engine,
+so `docker compose config` works and `docker build` or `docker run` do not.
+
+Register it to a single repository, from the `app` container as the `git` user:
+
+```
+head -c 20 /dev/urandom | od -An -tx1 | tr -d ' \n' > /tmp/s
+forgejo forgejo-cli actions register --name stack-runner --scope OWNER/REPO --secret-file /tmp/s
+```
+
+Put the printed UUID in `RUNNER_UUID`, the contents of `/tmp/s` in `RUNNER_TOKEN`, set
+`RUNNER_REPLICAS=1`, update the stack, then delete `/tmp/s`. A job can read the token,
+and the token only lets its holder act as this runner for that repository.
+
 ## Upgrade
 
 Changing `FORGEJO_VERSION` is the whole procedure; Forgejo migrates its database on
