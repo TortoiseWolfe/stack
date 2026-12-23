@@ -27,8 +27,6 @@ volumes:
     driver: local
   forgejo_data:
     driver: local
-  forgejo_runner:
-    driver: local
 
 services:
   db:
@@ -112,28 +110,25 @@ services:
     command:
       - |
         apk add --no-cache -q bash git curl su-exec docker-cli docker-cli-compose
-        mkdir -p /runner
-        cd /runner
-        if ! echo "$$RUNNER_SHA256  forgejo-runner" | sha256sum -c -s 2>/dev/null; then
-          curl -fsSL -o forgejo-runner "$$RUNNER_URL"
-          echo "$$RUNNER_SHA256  forgejo-runner" | sha256sum -c -s
-          chmod +x forgejo-runner
-        fi
-        umask 077
+        # Program and settings are root's and read-only to jobs; nothing survives a restart.
+        mkdir -p /opt/runner
+        curl -fsSL -o /opt/runner/forgejo-runner "$$RUNNER_URL"
+        echo "$$RUNNER_SHA256  /opt/runner/forgejo-runner" | sha256sum -c -s
+        chmod 755 /opt/runner/forgejo-runner
         printf 'runner:\n  capacity: 1\n  labels:\n    - ubuntu-latest:host\nserver:\n  connections:\n    forgejo:\n      url: https://%s/\n      uuid: %s\n      token: %s\n' \
-          "$$FORGEJO_DOMAIN" "$$RUNNER_UUID" "$$RUNNER_TOKEN" > config.yml
+          "$$FORGEJO_DOMAIN" "$$RUNNER_UUID" "$$RUNNER_TOKEN" > /opt/runner/config.yml
+        chown root:node /opt/runner/config.yml
+        chmod 640 /opt/runner/config.yml
         unset RUNNER_UUID RUNNER_TOKEN
-        chown -R node:node /runner
-        export HOME=/runner
-        exec su-exec node ./forgejo-runner daemon -c config.yml
+        export HOME=/home/node
+        cd /home/node
+        exec su-exec node /opt/runner/forgejo-runner daemon -c /opt/runner/config.yml
     environment:
       FORGEJO_DOMAIN: ${FORGEJO_DOMAIN:?FORGEJO_DOMAIN not set}
       RUNNER_UUID: ${RUNNER_UUID:-}
       RUNNER_TOKEN: ${RUNNER_TOKEN:-}
       RUNNER_URL: https://code.forgejo.org/forgejo/runner/releases/download/v12.13.3/forgejo-runner-12.13.3-linux-amd64
       RUNNER_SHA256: 7f3cce915b922e6567272bf706d35c3b9cec6b69ed4d27340ace5cf52abdeefe
-    volumes:
-      - forgejo_runner:/runner
     deploy:
       <<: *deploy-defaults
       replicas: ${RUNNER_REPLICAS:-0}

@@ -70,6 +70,9 @@ Put the printed UUID in `RUNNER_UUID`, the contents of `/tmp/s` in `RUNNER_TOKEN
 `RUNNER_REPLICAS=1`, update the stack, then delete `/tmp/s`. A job can read the token,
 and the token only lets its holder act as this runner for that repository.
 
+Jobs share one user and one container until it restarts, so one job can affect the next.
+Serve only a repository whose writers you trust, and keep deploy secrets out of it.
+
 ## Upgrade
 
 Changing `FORGEJO_VERSION` is the whole procedure; Forgejo migrates its database on
