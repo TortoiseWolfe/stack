@@ -66,13 +66,17 @@ API_KEY = os.environ.get("STT_API_KEY", "").strip()
 # ---- speaker names (card 113, ticket 66) ---------------------------------------
 # The recorder writes who was speaking and when into the recording as one tag,
 # SPEAKING: {"v":1,"ev":[[seconds, "display name", 1 starts / 0 stops], ...]}.
-# LocalAI labels voices "0", "1", ... from the sound alone. For each label we
-# add up how long its segments overlap each name's speaking time and give the
-# label the name it overlaps most. A label with no clear winner keeps its
-# number, so a missing or odd log changes nothing.
+# The speech model labels voices "0", "1", ... from the sound alone, and it can
+# give two people one label. So each LINE is named from the speaking times: the
+# person who was talking for most of it. Where two talked at once, the name the
+# label usually goes with wins. A line with no clear speaker takes its label's
+# name, and a label with no clear name keeps its number, so a missing or odd log
+# changes nothing. Only the speaker field changes, never a word.
 NAME_PAD = float(os.environ.get("STT_NAME_PAD", "0.6"))        # seconds of slack either side
 NAME_MIN_OVERLAP = float(os.environ.get("STT_NAME_MIN_OVERLAP", "2.0"))   # seconds a label must share with its name
 NAME_MIN_SHARE = float(os.environ.get("STT_NAME_MIN_SHARE", "0.6"))       # share of the label's named time
+NAME_LINE_SHARE = float(os.environ.get("STT_NAME_LINE_SHARE", "0.5"))     # share of a line one person must cover
+NAME_TIE = float(os.environ.get("STT_NAME_TIE", "0.75"))                  # how close counts as talking at once
 NAME_MAX_LEN = 60
 
 
@@ -95,7 +99,15 @@ def speaking_intervals(events, end_of_audio):
             out.setdefault(name, []).append([open_at.pop(name), t])
     for name, t in open_at.items():
         out.setdefault(name, []).append([t, end_of_audio])
-    return {n: [[max(0.0, a - NAME_PAD), b + NAME_PAD] for a, b in iv] for n, iv in out.items()}
+    padded = {}
+    for n, iv in out.items():
+        merged = padded[n] = []
+        for a, b in sorted([max(0.0, a - NAME_PAD), b + NAME_PAD] for a, b in iv):
+            if merged and a <= merged[-1][1]:
+                merged[-1][1] = max(merged[-1][1], b)
+            else:
+                merged.append([a, b])
+    return padded
 
 
 def _overlap(a0, a1, intervals):
@@ -130,11 +142,23 @@ def name_the_speakers(response, events):
             continue
         mapping[label] = name
         used.add(name)
+    by_time = total = 0
     for sg in segments:
-        if isinstance(sg, dict) and sg.get("speaker") not in (None, ""):
-            nm = mapping.get(str(sg["speaker"]))
-            if nm:
-                sg["speaker"] = nm
+        if not isinstance(sg, dict) or sg.get("speaker") in (None, ""):
+            continue
+        a0, a1 = float(sg.get("start") or 0), float(sg.get("end") or 0)
+        talk = {name: _overlap(a0, a1, spans) for name, spans in iv.items()}
+        best = max(talk, key=talk.get)
+        nm = mapping.get(str(sg["speaker"]))
+        total += 1
+        if nm and talk[best] > 0 and talk.get(nm, 0.0) >= NAME_TIE * talk[best]:
+            by_time += 1
+        elif talk[best] > 0 and talk[best] >= NAME_LINE_SHARE * (a1 - a0):
+            nm = best
+            by_time += 1
+        if nm:
+            sg["speaker"] = nm
+    log("  lines named from talk times: %d of %d" % (by_time, total))
     return response, mapping
 
 

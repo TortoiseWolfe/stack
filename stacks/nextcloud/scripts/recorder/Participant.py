@@ -534,78 +534,108 @@ class Participant():
         self.startSpeakingWatch()
 
     # Chattanooga Digital patch (card 113, ticket 66): note who is speaking and
-    # when, so the transcript can carry names instead of voice numbers. The
-    # recorder's browser runs Talk's own call page, which already knows each
-    # participant's speaking state from the call's data channel. This only reads
-    # that state twice a second and keeps the changes in memory; it never sends
-    # anything and any failure is logged and ignored, so it cannot stop a
+    # when, so the transcript can carry names instead of voice numbers. Each
+    # participant's browser sends "speaking" and "stoppedSpeaking" on the call's
+    # data channel and the recorder's call page receives them per person, so two
+    # people talking over each other are both noted. This listens to those
+    # messages and keeps the changes in memory. The name on the large speaker
+    # tile is noted too and used only when no such message arrives. It never
+    # sends anything and any failure is logged and ignored, so it cannot stop a
     # recording.
     SPEAKING_WATCH_JS = '''
         if (!window.__speakWatch) {
-            const log = []
-            const state = {}
-            const diag = { samples: 0, tiles: 0, classHits: 0, modelHits: 0, modelNames: 0, bigHits: 0 }
-            const modelOf = (el) => {
-                let c = el.__vueParentComponent
-                for (let i = 0; c && i < 6; i++, c = c.parent) {
-                    const m = c.props && c.props.model
-                    if (m && m.attributes) {
-                        return m.attributes
-                    }
+            const heard = []    // [ms, session id, 1 or 0] from the data channel
+            const tile = []     // [ms, name, 1 or 0] from the large tile
+            const names = {}    // session id -> display name
+            const state = {}    // session id -> 1 while speaking
+            const diag = { events: 0, unnamed: 0, hooked: 0, peers: 0, from: '' }
+            let big = ''
+            const remember = (id, name) => {
+                if (id && typeof name === 'string' && name.trim()) {
+                    names[id] = name.trim()
                 }
-                return null
+            }
+            const note = (id, flag) => {
+                if (!!state[id] !== !!flag) {
+                    state[id] = flag
+                    heard.push([Date.now(), id, flag])
+                }
+            }
+            const hook = (rtc) => {
+                rtc.on('nick', (data) => data && remember(data.id, data.name))
+                rtc.on('channelMessage', (peer, label, data) => {
+                    const type = data && data.type
+                    if (!peer || (type !== 'speaking' && type !== 'stoppedSpeaking')) {
+                        return
+                    }
+                    remember(peer.id, peer.nick)
+                    diag.events++
+                    note(peer.id, type === 'speaking' ? 1 : 0)
+                })
+                diag.hooked = 1
             }
             const sample = () => {
                 try {
-                    const now = Date.now()
-                    const seen = {}
-                    document.querySelectorAll('.video-container').forEach((el) => {
-                        const attrs = modelOf(el)
-                        const nameEl = el.querySelector('.participant-name')
-                        let name = ((attrs && attrs.name) || (nameEl && nameEl.textContent) || '').trim()
-                        if (!name) {
-                            return
-                        }
-                        if (attrs && attrs.name) {
-                            diag.modelNames++
-                        }
-                        // Talk's recording page shows the current speaker as the one large tile (it keeps
-                        // that tile until someone else speaks), and marks only small tiles with 'speaking'.
-                        const isBig = el.classList.contains('video-container-big')
-                        if (isBig) {
-                            diag.bigHits++
-                        }
-                        const byClass = el.classList.contains('speaking') || isBig
-                        const byModel = !!(attrs && attrs.speaking)
-                        if (byClass) {
-                            diag.classHits++
-                        }
-                        if (byModel) {
-                            diag.modelHits++
-                        }
-                        seen[name] = !!seen[name] || byClass || byModel
+                    const rtc = window.OCA && window.OCA.Talk && window.OCA.Talk.SimpleWebRTC
+                    if (rtc && !diag.hooked) {
+                        hook(rtc)
+                    }
+                    const peers = (rtc && rtc.webrtc && rtc.webrtc.peers) || []
+                    const here = new Set()
+                    peers.forEach((peer) => {
+                        here.add(peer.id)
+                        remember(peer.id, peer.nick)
                     })
-                    diag.samples++
-                    diag.tiles = Object.keys(seen).length
-                    for (const n in seen) {
-                        if (seen[n] !== !!state[n]) {
-                            log.push([now, n, seen[n] ? 1 : 0])
-                            state[n] = seen[n]
+                    diag.peers = Math.max(diag.peers, here.size)
+                    // someone who leaves while speaking never sends "stopped"
+                    for (const id in state) {
+                        if (state[id] && peers.length && !here.has(id)) {
+                            note(id, 0)
                         }
                     }
-                    for (const n in state) {
-                        if (!(n in seen) && state[n]) {
-                            log.push([now, n, 0])
-                            state[n] = false
+                    const nameEl = document.querySelector('.video-container-big .participant-name')
+                    const name = ((nameEl && nameEl.textContent) || '').trim()
+                    if (name !== big) {
+                        const now = Date.now()
+                        if (big) {
+                            tile.push([now, big, 0])
                         }
+                        if (name) {
+                            tile.push([now, name, 1])
+                        }
+                        big = name
                     }
                 } catch (e) {
                     diag.error = String(e)
                 }
             }
-            window.__speakLog = log
-            window.__speakDiag = diag
+            window.__speakRead = () => {
+                // by name, not session: one person on two devices counts once
+                const active = {}
+                const log = []
+                diag.unnamed = 0
+                heard.forEach(([ms, id, flag]) => {
+                    const name = names[id]
+                    if (!name) {
+                        diag.unnamed++
+                        return
+                    }
+                    const ids = active[name] || (active[name] = new Set())
+                    const before = ids.size
+                    if (flag) {
+                        ids.add(id)
+                    } else {
+                        ids.delete(id)
+                    }
+                    if (!before !== !ids.size) {
+                        log.push([ms, name, ids.size ? 1 : 0])
+                    }
+                })
+                diag.from = log.length ? 'channel' : 'tile'
+                return { log: log.length ? log : tile, diag }
+            }
             window.__speakWatch = setInterval(sample, 250)
+            sample()
         }
     '''
 
@@ -625,7 +655,7 @@ class Participant():
         try:
             self.speakingLogJson = self.seleniumHelper.execute('''
                 clearInterval(window.__speakWatch)
-                return JSON.stringify({ log: window.__speakLog || [], diag: window.__speakDiag || null })
+                return JSON.stringify(window.__speakRead ? window.__speakRead() : { log: [], diag: null })
             ''')
         except Exception:
             self.logger.exception("Could not read the speaking watch")
