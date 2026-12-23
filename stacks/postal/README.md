@@ -28,8 +28,8 @@ needs a shared network first.
 It only works if Traefik sees each visitor's own address. Behind the Swarm routing mesh it
 sees the ingress network instead, so a list of public addresses refuses everyone. There,
 use Authentik: set `ADMIN_EXTRA_MIDDLEWARES=,<INSTANCE_NAME>-authentik` and
-`AUTH_ADDRESS`, then `ADMIN_CIDRS=0.0.0.0/0,::/0`. It needs a domain-level forward-auth
-provider for the parent domain. `ADMIN_CIDRS=127.0.0.1/32` closes the web UI.
+`AUTH_ADDRESS`, then `ADMIN_CIDRS=0.0.0.0/0,::/0`. It needs a forward-auth
+provider that covers `<POSTAL_DOMAIN>`. `ADMIN_CIDRS=127.0.0.1/32` closes the web UI.
 
 ## Going live
 
