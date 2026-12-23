@@ -1,0 +1,142 @@
+x-deploy-defaults: &deploy-defaults
+  replicas: 1
+  update_config:
+    order: stop-first
+    parallelism: 1
+    delay: 5s
+    failure_action: rollback
+    monitor: 60s
+  restart_policy:
+    condition: any
+    delay: 10s
+    max_attempts: 0
+  placement:
+    constraints:
+      - ${PLACEMENT_CONSTRAINT:-node.role == manager}
+
+x-postal: &postal
+  image: ghcr.io/postalserver/postal:${POSTAL_VERSION:?POSTAL_VERSION not set}
+  environment: &postal-env
+    MAIN_DB_HOST: db
+    MAIN_DB_USERNAME: root
+    MAIN_DB_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD not set}
+    MAIN_DB_DATABASE: postal
+    MESSAGE_DB_HOST: db
+    MESSAGE_DB_USERNAME: root
+    MESSAGE_DB_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD not set}
+    RAILS_SECRET_KEY: ${SECRET_KEY:?SECRET_KEY not set}
+    POSTAL_WEB_HOSTNAME: ${POSTAL_DOMAIN:?POSTAL_DOMAIN not set}
+    POSTAL_WEB_PROTOCOL: https
+    POSTAL_SMTP_HOSTNAME: ${POSTAL_DOMAIN:?POSTAL_DOMAIN not set}
+    POSTAL_SIGNING_KEY_PATH: /opt/postal/config/signing.key
+    POSTAL_SMTP_RELAYS: ${SMTP_RELAYS:-}
+    DNS_MX_RECORDS: mx.${POSTAL_DOMAIN:?POSTAL_DOMAIN not set}
+    DNS_SPF_INCLUDE: spf.${POSTAL_DOMAIN:?POSTAL_DOMAIN not set}
+    DNS_RETURN_PATH_DOMAIN: rp.${POSTAL_DOMAIN:?POSTAL_DOMAIN not set}
+    DNS_ROUTE_DOMAIN: routes.${POSTAL_DOMAIN:?POSTAL_DOMAIN not set}
+    DNS_TRACK_DOMAIN: track.${POSTAL_DOMAIN:?POSTAL_DOMAIN not set}
+    WEB_SERVER_DEFAULT_BIND_ADDRESS: 0.0.0.0
+    WAIT_FOR_TARGETS: db:3306
+    WAIT_FOR_TIMEOUT: 120
+  volumes:
+    - postal_config:/opt/postal/config
+
+networks:
+  traefik_net:
+    external: true
+    name: ${TRAEFIK_NETWORK:-traefik_net}
+  postal_internal:
+    driver: overlay
+    internal: ${NO_EGRESS:-true}
+
+volumes:
+  postal_db:
+    driver: local
+  postal_config:
+    driver: local
+
+services:
+  db:
+    image: mariadb:${MARIADB_VERSION:-10.11}
+    command: --innodb-log-file-size=150M
+    environment:
+      MARIADB_ROOT_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD not set}
+    volumes:
+      - postal_db:/var/lib/mysql
+    networks:
+      - postal_internal
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    deploy:
+      <<: *deploy-defaults
+      resources:
+        limits:
+          memory: ${MEM_LIMIT_DB:-512M}
+
+  web:
+    <<: *postal
+    command:
+      - sh
+      - -c
+      - >-
+        test -s "$$POSTAL_SIGNING_KEY_PATH" || openssl genrsa -out "$$POSTAL_SIGNING_KEY_PATH" 2048;
+        postal initialize && exec postal web-server
+    networks:
+      - traefik_net
+      - postal_internal
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf -o /dev/null -H \"Host: $$POSTAL_WEB_HOSTNAME\" -H \"X-Forwarded-Proto: https\" http://127.0.0.1:5000/login"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 120s
+    deploy:
+      <<: *deploy-defaults
+      resources:
+        limits:
+          memory: ${MEM_LIMIT_WEB:-512M}
+      labels:
+        - "traefik.enable=true"
+        - "traefik.swarm.network=${TRAEFIK_NETWORK:-traefik_net}"
+        - "traefik.http.routers.${INSTANCE_NAME:?INSTANCE_NAME not set}.rule=Host(`${POSTAL_DOMAIN:?POSTAL_DOMAIN not set}`)"
+        - "traefik.http.routers.${INSTANCE_NAME}.entrypoints=${TRAEFIK_ENTRYPOINT:-websecure}"
+        - "traefik.http.routers.${INSTANCE_NAME}.tls=true"
+        - "traefik.http.routers.${INSTANCE_NAME}.tls.certresolver=${TRAEFIK_CERT_RESOLVER:-le}"
+        - "traefik.http.services.${INSTANCE_NAME}.loadbalancer.server.port=5000"
+
+  worker:
+    <<: *postal
+    command: postal worker
+    networks:
+      - postal_internal
+    deploy:
+      <<: *deploy-defaults
+      resources:
+        limits:
+          memory: ${MEM_LIMIT_WORKER:-512M}
+
+  smtp:
+    <<: *postal
+    command: postal smtp-server
+    networks:
+      - postal_internal
+    deploy:
+      <<: *deploy-defaults
+      resources:
+        limits:
+          memory: ${MEM_LIMIT_SMTP:-384M}
+
+  sink:
+    image: axllent/mailpit:${MAILPIT_VERSION:-v1.21}
+    networks:
+      - postal_internal
+    deploy:
+      <<: *deploy-defaults
+      replicas: ${SINK_REPLICAS:-0}
+      resources:
+        limits:
+          memory: 128M
