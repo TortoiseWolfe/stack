@@ -45,7 +45,7 @@ networks:
 configs:
   init_sh:
     # Bump when init.sh changes; Swarm configs are immutable.
-    name: ${INIT_CONFIG_NAME:-nextcloud_init_5}
+    name: ${INIT_CONFIG_NAME:-nextcloud_init_6}
     file: ./scripts/init.sh
   speaker_turns_patch:
     # Same rule: bump when the patch changes or the old one keeps running.
