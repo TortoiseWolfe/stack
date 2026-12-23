@@ -557,7 +557,8 @@ class Participant():
                 }
             }
             const note = (id, flag) => {
-                if (!!state[id] !== !!flag && heard.length < MAX_CHANGES) {
+                // a "stopped" is always kept, so nobody is left speaking to the end
+                if (!!state[id] !== !!flag && (!flag || heard.length < MAX_CHANGES)) {
                     state[id] = flag
                     heard.push([Date.now(), id, flag])
                 }
