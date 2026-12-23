@@ -109,7 +109,13 @@ services:
     entrypoint: ["/bin/sh", "-ec"]
     command:
       - |
-        apk add --no-cache -q bash git curl su-exec docker-cli docker-cli-compose
+        apk add --no-cache -q bash git curl su-exec docker-cli
+        # Compose at the version GitHub's builder runs; newer ones print warnings the
+        # repository's own check treats as failures.
+        mkdir -p /usr/local/lib/docker/cli-plugins
+        curl -fsSL -o /usr/local/lib/docker/cli-plugins/docker-compose "$$COMPOSE_URL"
+        echo "$$COMPOSE_SHA256  /usr/local/lib/docker/cli-plugins/docker-compose" | sha256sum -c -s
+        chmod 755 /usr/local/lib/docker/cli-plugins/docker-compose
         # Program and settings are root's and read-only to jobs; nothing survives a restart.
         mkdir -p /opt/runner
         curl -fsSL -o /opt/runner/forgejo-runner "$$RUNNER_URL"
@@ -127,6 +133,8 @@ services:
       FORGEJO_DOMAIN: ${FORGEJO_DOMAIN:?FORGEJO_DOMAIN not set}
       RUNNER_UUID: ${RUNNER_UUID:-}
       RUNNER_TOKEN: ${RUNNER_TOKEN:-}
+      COMPOSE_URL: https://github.com/docker/compose/releases/download/v5.1.3/docker-compose-linux-x86_64
+      COMPOSE_SHA256: a0298760c9772d2c06888fc8703a487c94c3c3b0134adeef830742a2fc7647b4
       RUNNER_URL: https://code.forgejo.org/forgejo/runner/releases/download/v12.13.3/forgejo-runner-12.13.3-linux-amd64
       RUNNER_SHA256: 7f3cce915b922e6567272bf706d35c3b9cec6b69ed4d27340ace5cf52abdeefe
     deploy:
