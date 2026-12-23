@@ -106,6 +106,9 @@ services:
         - "traefik.http.routers.${INSTANCE_NAME}.entrypoints=${TRAEFIK_ENTRYPOINT:-websecure}"
         - "traefik.http.routers.${INSTANCE_NAME}.tls=true"
         - "traefik.http.routers.${INSTANCE_NAME}.tls.certresolver=${TRAEFIK_CERT_RESOLVER:-le}"
+        - "traefik.http.routers.${INSTANCE_NAME}.middlewares=${INSTANCE_NAME}-ipallow"
+        - "traefik.http.middlewares.${INSTANCE_NAME}-ipallow.ipallowlist.sourcerange=${ADMIN_CIDRS:?ADMIN_CIDRS not set}"
+        - "traefik.http.middlewares.${INSTANCE_NAME}-ipallow.ipallowlist.ipstrategy.depth=${ADMIN_IP_DEPTH:-0}"
         - "traefik.http.services.${INSTANCE_NAME}.loadbalancer.server.port=5000"
 
   worker:

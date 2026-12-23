@@ -15,7 +15,7 @@ Read it from the `web` container at `http://sink:8025/api/v1/messages`.
 In a console on the `web` container, run `postal make-user` and answer the four
 questions. Postal has no sign-up page.
 
-Then at `https://<POSTAL_DOMAIN>`: create an organization, a mail server in it, the
+Then at `https://<POSTAL_DOMAIN>`, from an address in `ADMIN_CIDRS`: create an organization, a mail server in it, the
 sending domain, and an SMTP or API credential. A domain added by an admin user is
 treated as verified.
 
