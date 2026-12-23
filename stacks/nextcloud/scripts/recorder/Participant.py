@@ -546,8 +546,9 @@ class Participant():
         if (!window.__speakWatch) {
             const heard = []    // [ms, session id, 1 or 0] from the data channel
             const tile = []     // [ms, name, 1 or 0] from the large tile
-            const names = {}    // session id -> display name
-            const state = {}    // session id -> 1 while speaking
+            const names = Object.create(null)    // session id -> display name
+            const state = Object.create(null)    // session id -> 1 while speaking
+            const MAX_CHANGES = 40000            // many hours of talk; stops a flood of messages
             const diag = { events: 0, unnamed: 0, hooked: 0, peers: 0, from: '' }
             let big = ''
             const remember = (id, name) => {
@@ -556,7 +557,7 @@ class Participant():
                 }
             }
             const note = (id, flag) => {
-                if (!!state[id] !== !!flag) {
+                if (!!state[id] !== !!flag && heard.length < MAX_CHANGES) {
                     state[id] = flag
                     heard.push([Date.now(), id, flag])
                 }
@@ -611,7 +612,7 @@ class Participant():
             }
             window.__speakRead = () => {
                 // by name, not session: one person on two devices counts once
-                const active = {}
+                const active = Object.create(null)   // a display name can be any word
                 const log = []
                 diag.unnamed = 0
                 heard.forEach(([ms, id, flag]) => {
