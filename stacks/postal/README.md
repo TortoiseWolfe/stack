@@ -15,7 +15,7 @@ Read it from the `web` container at `http://sink:8025/api/v1/messages`.
 In a console on the `web` container, run `postal make-user` and answer the four
 questions. Postal has no sign-up page.
 
-Then at `https://<POSTAL_DOMAIN>`, from an address in `ADMIN_CIDRS`: create an organization, a mail server in it, the
+Then at `https://<POSTAL_DOMAIN>`, past the address list and sign-in below: create an organization, a mail server in it, the
 sending domain, and an SMTP or API credential. A domain added by an admin user is
 treated as verified.
 
@@ -27,8 +27,9 @@ needs a shared network first.
 
 It only works if Traefik sees each visitor's own address. Behind the Swarm routing mesh it
 sees the ingress network instead, so a list of public addresses refuses everyone. There,
-`ADMIN_CIDRS=127.0.0.1/32` closes the web UI and the ingress range leaves only Postal's
-own sign-in.
+use Authentik: set `ADMIN_EXTRA_MIDDLEWARES=,<INSTANCE_NAME>-authentik` and
+`AUTH_ADDRESS`, then `ADMIN_CIDRS=0.0.0.0/0,::/0`. It needs a domain-level forward-auth
+provider for the parent domain. `ADMIN_CIDRS=127.0.0.1/32` closes the web UI.
 
 ## Going live
 
