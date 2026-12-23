@@ -86,6 +86,11 @@ class Names(unittest.TestCase):
         self.assertEqual(proxy._clean_name("A\nB: C"), "A B C")
         self.assertEqual(len(proxy._clean_name("x" * 200)), proxy.NAME_MAX_LEN)
 
+    def test_speaking_times_are_moved_back(self):
+        iv = proxy.speaking_intervals([[10.0, "Ann", 1], [20.0, "Ann", 0]], 50.0)
+        self.assertAlmostEqual(iv["Ann"][0][0], 10.0 + proxy.NAME_SHIFT - proxy.NAME_PAD)
+        self.assertAlmostEqual(iv["Ann"][0][1], 20.0 + proxy.NAME_SHIFT + proxy.NAME_PAD)
+
     def test_open_speaking_runs_to_end(self):
         iv = proxy.speaking_intervals([[5.0, "Ann", 1]], 50.0)
         self.assertEqual(iv["Ann"][0][1], 50.0 + proxy.NAME_PAD)

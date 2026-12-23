@@ -73,6 +73,7 @@ API_KEY = os.environ.get("STT_API_KEY", "").strip()
 # name, and a label with no clear name keeps its number, so a missing or odd log
 # changes nothing. Only the speaker field changes, never a word.
 NAME_PAD = float(os.environ.get("STT_NAME_PAD", "0.6"))        # seconds of slack either side
+NAME_SHIFT = float(os.environ.get("STT_NAME_SHIFT", "-1.0"))   # the recorder notes a speaker about this late
 NAME_MIN_OVERLAP = float(os.environ.get("STT_NAME_MIN_OVERLAP", "2.0"))   # seconds a label must share with its name
 NAME_MIN_SHARE = float(os.environ.get("STT_NAME_MIN_SHARE", "0.6"))       # share of the label's named time
 NAME_LINE_SHARE = float(os.environ.get("STT_NAME_LINE_SHARE", "0.5"))     # share of a line one person must cover
@@ -90,7 +91,7 @@ def speaking_intervals(events, end_of_audio):
     open_at, out = {}, {}
     for ev in sorted((e for e in events if isinstance(e, (list, tuple)) and len(e) == 3),
                      key=lambda e: float(e[0])):
-        t, name, flag = float(ev[0]), _clean_name(ev[1]), int(ev[2])
+        t, name, flag = float(ev[0]) + NAME_SHIFT, _clean_name(ev[1]), int(ev[2])
         if not name:
             continue
         if flag and name not in open_at:
