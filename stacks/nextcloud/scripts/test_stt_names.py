@@ -1,7 +1,10 @@
 """Name step of stt-prompt-proxy.py. Run: python3 -m unittest test_stt_names (from this folder)."""
 import importlib.util
+import io
+import json
 import os
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 os.environ.setdefault("STT_API_KEY", "x")
@@ -86,6 +89,54 @@ class Names(unittest.TestCase):
     def test_open_speaking_runs_to_end(self):
         iv = proxy.speaking_intervals([[5.0, "Ann", 1]], 50.0)
         self.assertEqual(iv["Ann"][0][1], 50.0 + proxy.NAME_PAD)
+
+
+class Reply(unittest.TestCase):
+    """The reply Talk receives, not only the object name_the_speakers returns."""
+
+    def test_lines_named_one_by_one_reach_the_reply(self):
+        sent = json.dumps({"segments": [seg(1, 9, "0"), seg(11, 19, "0")]}).encode()
+
+        class Reply200:
+            status = 200
+
+            def read(self, _n):
+                return sent
+
+            def getheaders(self):
+                return []
+
+        class Upstream:
+            def __init__(self, *a, **k):
+                pass
+
+            def putrequest(self, *a, **k):
+                pass
+
+            def putheader(self, *a):
+                pass
+
+            def endheaders(self):
+                pass
+
+            def send(self, _chunk):
+                pass
+
+            def getresponse(self):
+                return Reply200()
+
+            def close(self):
+                pass
+
+        h = proxy.Handler.__new__(proxy.Handler)
+        h.path, h.headers, h.wfile = "/v1/audio/transcriptions", {}, io.BytesIO()
+        h._events, h._wav = EVENTS, None
+        h.send_response = h.send_header = lambda *a: None
+        h.end_headers = lambda: None
+        with mock.patch.object(proxy.http.client, "HTTPConnection", Upstream):
+            h._forward("POST", io.BytesIO(b""), 0, None)
+        names = [s["speaker"] for s in json.loads(h.wfile.getvalue())["segments"]]
+        self.assertEqual(names, [EVENTS[0][1], EVENTS[2][1]])
 
 
 if __name__ == "__main__":

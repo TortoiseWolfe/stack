@@ -479,8 +479,9 @@ class Handler(BaseHTTPRequestHandler):
                         except Exception as exc:        # noqa: BLE001
                             log("  told-number labelling skipped: %s" % exc)
                     doc, mapping = name_the_speakers(doc, events)
-                    if mapping or wav:
-                        payload = json.dumps(doc, ensure_ascii=False).encode("utf-8")
+                    # Lines can be named one by one while no label gets a name
+                    # (mapping empty), so always send the reply back as named.
+                    payload = json.dumps(doc, ensure_ascii=False).encode("utf-8")
                     log("  speaker names: %d of the labels named (%s)" % (len(mapping), ", ".join(sorted(mapping.values()))[:200]))
                 except Exception as exc:                # noqa: BLE001
                     log("  speaker names skipped: %s" % exc)
