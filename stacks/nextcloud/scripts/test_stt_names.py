@@ -54,6 +54,17 @@ class Names(unittest.TestCase):
         out, _ = proxy.name_the_speakers(doc, events)
         self.assertEqual([s["speaker"] for s in out["segments"]], ["Ann", "Bob", "Cam"])
 
+    def test_count_is_people_who_talked(self):
+        self.assertEqual(proxy.speaker_count(EVENTS), 2)
+        self.assertEqual(proxy.speaker_count(EVENTS + [[50.0, "Late", 1], [51.0, "Quiet", 0]]), 3)
+
+    def test_relabel_takes_most_overlap_and_keeps_words(self):
+        doc = {"segments": [dict(seg(1, 9, "0"), text="a b"), seg(11, 20, "0"), seg(40, 41, "0")]}
+        turns = [{"start": 0, "end": 10, "speaker": "SPEAKER_00"}, {"start": 10, "end": 21, "speaker": "SPEAKER_01"}]
+        out = proxy.relabel_speakers(doc, turns)
+        self.assertEqual([s["speaker"] for s in out["segments"]], ["0", "1", "0"])
+        self.assertEqual(out["segments"][0]["text"], "a b")
+
     def test_words_are_untouched(self):
         doc = {"segments": [dict(seg(1, 9, "0"), text="the exact words")]}
         out, _ = proxy.name_the_speakers(doc, EVENTS)

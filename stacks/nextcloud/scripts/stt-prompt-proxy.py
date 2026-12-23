@@ -162,6 +162,76 @@ def name_the_speakers(response, events):
     return response, mapping
 
 
+# The speaker model in the transcription call guesses how many voices there are.
+# The speaking times say how many people actually talked, so where a second model
+# that takes a number is configured, it is told that number and its labels replace
+# the guess. Silent attendees are not counted, late joiners are. Two people on one
+# microphone are one account, so the number is then short. Any failure keeps the
+# first labels. Unset turns this off.
+DIARIZE_MODEL = os.environ.get("STT_DIARIZE_MODEL", "").strip()
+
+
+def speaker_count(events):
+    """How many different people the speaking times heard."""
+    names = set()
+    for ev in events:
+        try:
+            name = _clean_name(ev[1])
+            if name and int(ev[2]):
+                names.add(name)
+        except (IndexError, TypeError, ValueError):
+            continue
+    return len(names)
+
+
+def relabel_speakers(response, turns):
+    """Give each line the label of the turn it overlaps most. Words are untouched."""
+    spans = {}
+    for turn in turns:
+        label = str(turn["speaker"]).replace("SPEAKER_", "").lstrip("0") or "0"
+        spans.setdefault(label, []).append([float(turn["start"]), float(turn["end"])])
+    for sg in response.get("segments") or []:
+        if not isinstance(sg, dict) or "start" not in sg or "end" not in sg:
+            continue
+        a0, a1 = float(sg["start"]), float(sg["end"])
+        shared = {label: _overlap(a0, a1, iv) for label, iv in spans.items()}
+        best = max(shared, key=shared.get, default=None)
+        if best is not None and shared[best] > 0:
+            sg["speaker"] = best
+    return response
+
+
+def diarize(wav, count, auth):
+    """Ask the upstream who spoke when, telling it the number of people."""
+    nb = uuid.uuid4().hex
+    body_path = wav + ".diar"
+    with open(body_path, "wb") as o:
+        for name, val in (("model", DIARIZE_MODEL), ("num_speakers", str(count))):
+            o.write(('--%s\r\nContent-Disposition: form-data; name="%s"\r\n\r\n%s\r\n'
+                     % (nb, name, val)).encode())
+        o.write(('--%s\r\nContent-Disposition: form-data; name="file"; filename="audio.wav"\r\n'
+                 'Content-Type: audio/wav\r\n\r\n' % nb).encode())
+        with open(wav, "rb") as wf:
+            shutil.copyfileobj(wf, o, BLOCK)
+        o.write(("\r\n--%s--\r\n" % nb).encode())
+    headers = {"Content-Type": "multipart/form-data; boundary=%s" % nb,
+               "Content-Length": str(os.path.getsize(body_path))}
+    if auth:
+        headers["Authorization"] = auth
+    conn = http.client.HTTPConnection(UP_HOST, UP_PORT, timeout=UPSTREAM_TIMEOUT)
+    try:
+        with open(body_path, "rb") as bf:
+            conn.request("POST", "/v1/audio/diarization", body=bf, headers=headers)
+            resp = conn.getresponse()
+            payload = resp.read(MAX_RESPONSE + 1)
+        if resp.status != 200 or len(payload) > MAX_RESPONSE:
+            raise IOError("diarization answered %d" % resp.status)
+        return json.loads(payload).get("segments") or []
+    finally:
+        conn.close()
+        os.remove(body_path)
+
+
 def read_speaking_tag(path):
     """The recorder's SPEAKING tag as a list of events, or [] when there is none."""
     try:
@@ -274,6 +344,7 @@ class Handler(BaseHTTPRequestHandler):
 
         tmpdir = None
         self._events = None      # one connection can carry many requests; never carry names across
+        self._wav = None
         try:
             if is_stt and length > 0:
                 tmpdir = tempfile.mkdtemp(prefix="stt-", dir=TMPDIR)
@@ -363,7 +434,10 @@ class Handler(BaseHTTPRequestHandler):
             with open(wav, "rb") as wf:
                 shutil.copyfileobj(wf, o, BLOCK)
             o.write(b"\r\n--" + nb.encode() + b"--\r\n")
-        os.remove(wav)
+        if DIARIZE_MODEL and speaker_count(self._events) >= 2:
+            self._wav = wav      # removed with tmpdir
+        else:
+            os.remove(wav)
         return out_path, "multipart/form-data; boundary=%s" % nb
 
     def _forward(self, method, body_file, body_len, ctype):
@@ -394,8 +468,18 @@ class Handler(BaseHTTPRequestHandler):
             events = getattr(self, "_events", None)
             if events and resp.status == 200:
                 try:
-                    doc, mapping = name_the_speakers(json.loads(payload), events)
-                    if mapping:
+                    doc = json.loads(payload)
+                    wav = getattr(self, "_wav", None)
+                    if wav:
+                        count = speaker_count(events)
+                        try:
+                            turns = diarize(wav, count, self.headers.get("Authorization"))
+                            doc = relabel_speakers(doc, turns)
+                            log("  speakers told: %d, turns back: %d" % (count, len(turns)))
+                        except Exception as exc:        # noqa: BLE001
+                            log("  told-number labelling skipped: %s" % exc)
+                    doc, mapping = name_the_speakers(doc, events)
+                    if mapping or wav:
                         payload = json.dumps(doc, ensure_ascii=False).encode("utf-8")
                     log("  speaker names: %d of the labels named (%s)" % (len(mapping), ", ".join(sorted(mapping.values()))[:200]))
                 except Exception as exc:                # noqa: BLE001
