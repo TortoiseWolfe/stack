@@ -23,6 +23,13 @@ Apps on the stack network use `smtp:25`, or `http://web:5000/api/v1/send/message
 the `X-Server-API-Key` and a `Host: <POSTAL_DOMAIN>` header. An app in another stack
 needs a shared network first.
 
+## The address list
+
+It only works if Traefik sees each visitor's own address. Behind the Swarm routing mesh it
+sees the ingress network instead, so a list of public addresses refuses everyone. There,
+`ADMIN_CIDRS=127.0.0.1/32` closes the web UI and the ingress range leaves only Postal's
+own sign-in.
+
 ## Going live
 
 - Publish the SPF, DKIM and return path records Postal shows for the domain.
