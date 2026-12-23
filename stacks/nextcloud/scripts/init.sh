@@ -363,6 +363,24 @@ if [ "$TALK_ENABLED" = true ]; then
       else
         log "WARN integration_openai is not the version the speaker patch targets; transcripts will have no speaker labels"
       fi
+      # A patched app never matches the release signature, so it is treated as our
+      # own build: the signature is set aside, which stops Nextcloud's check for
+      # this app, and it is checked here instead, on a copy with the patch taken
+      # back out. A clean result also clears an old "files altered" warning.
+      if grep -q formatSpeakerTurns "$_app/lib/Service/OpenAiAPIService.php"; then
+        [ ! -f "$_app/appinfo/signature.json" ] \
+          || mv "$_app/appinfo/signature.json" "$_app/appinfo/signature.released.json"
+        _copy=$(mktemp -d)
+        cp -a "$_app/." "$_copy/"
+        if mv "$_copy/appinfo/signature.released.json" "$_copy/appinfo/signature.json" \
+          && patch -R -p1 -d "$_copy" --fuzz=0 < /speaker-turns.patch >/dev/null \
+          && occ integrity:check-app integration_openai --path="$_copy"; then
+          log "patched app verified: the signed release plus our speaker patch, nothing else"
+        else
+          log "WARN integration_openai is not the signed release plus our speaker patch; check it by hand"
+        fi
+        rm -rf "$_copy"
+      fi
       occ config:app:set integration_openai url --value="${LOCALAI_URL:-http://localai:8080/v1}" >/dev/null
       # Point STT at the prompt-injecting proxy, not LocalAI directly. Without
       # the prompt, base-en garbled the co-op's own name on three runs of four.
