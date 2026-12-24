@@ -29,6 +29,7 @@ networks:
   mail_count:
     driver: overlay
 
+# Bump a suffix when its script changes: Swarm configs cannot be edited in place.
 configs:
   relay_py:
     name: mail_count_relay_v1
