@@ -119,6 +119,8 @@ async def open_upstream():
             writer.write(command)
             if not ok(await read_reply(reader)):
                 raise ConnectionError("upstream refused " + command.split()[0].decode())
+        if reader._buffer:  # plaintext queued here would be read as if it came over TLS
+            raise ConnectionError("upstream sent data before TLS")
         await writer.start_tls(ssl.create_default_context(), server_hostname=UPSTREAM_HOST)
     return reader, writer
 
@@ -210,9 +212,9 @@ class Session:
                 if chunk in (b"\r\n", b"\n"):
                     in_headers = False
                 elif chunk[:8].lower() == b"subject:":
-                    subject, in_subject = chunk[8:].strip(), True
-                elif in_subject and chunk[:1] in (b" ", b"\t") and len(subject) < 500:
-                    subject += b" " + chunk.strip()
+                    subject, in_subject = chunk[8:508].strip(), True
+                elif in_subject and chunk[:1] in (b" ", b"\t"):
+                    subject = (subject + b" " + chunk[:500].strip())[:500]
                 else:
                     in_subject = False
             self.up_w.write(chunk)

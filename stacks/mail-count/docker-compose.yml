@@ -28,7 +28,6 @@ networks:
   # For apps that only share a public network with us: they join this one.
   mail_count:
     driver: overlay
-    attachable: true
 
 configs:
   relay_py:
