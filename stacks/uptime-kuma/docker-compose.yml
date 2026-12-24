@@ -5,6 +5,10 @@ networks:
   traefik_net:
     external: true
     name: ${TRAEFIK_NETWORK:-traefik_net}
+  # The mail counter's network (stacks/mail-count); deploy that stack first.
+  mail_count:
+    external: true
+    name: ${MAIL_COUNT_NETWORK:-mail-count_mail_count}
 
 volumes:
   kuma_data:
@@ -19,6 +23,7 @@ services:
       - kuma_data:/app/data
     networks:
       - traefik_net
+      - mail_count
     healthcheck:
       test: ["CMD-SHELL", "extra/healthcheck"]
       interval: 60s
