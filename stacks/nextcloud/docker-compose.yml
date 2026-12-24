@@ -57,7 +57,7 @@ configs:
     file: ./files/opcache.ini
   stt_proxy_py:
     # Same rule: bump when the proxy script changes or the old one keeps running.
-    name: ${STT_PROXY_CONFIG_NAME:-nextcloud_stt_proxy_names4}
+    name: ${STT_PROXY_CONFIG_NAME:-nextcloud_stt_proxy_names5}
     file: ./scripts/stt-prompt-proxy.py
   share_recordings_php:
     # Same rule: bump when the script changes or the old one keeps running.
@@ -776,8 +776,6 @@ services:
       STT_PROMPT: ${STT_PROMPT:-Chattanooga Digital, a cooperative in Chattanooga, Tennessee. Eduity. Nextcloud. Talk. CiviCRM. Hubzilla. Collabora.}
       # A recording is written here, never held in memory.
       STT_TMPDIR: /scratch
-      # A second model that is told how many people talked. Unset turns it off.
-      STT_DIARIZE_MODEL: ${STT_DIARIZE_MODEL:-}
       TZ: ${TZ:-America/New_York}
     networks:
       - nextcloud_internal

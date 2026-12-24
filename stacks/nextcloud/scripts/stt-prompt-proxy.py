@@ -64,21 +64,26 @@ API_KEY = os.environ.get("STT_API_KEY", "").strip()
 
 
 # ---- speaker names (card 113, ticket 66) ---------------------------------------
-# The recorder writes who was speaking and when into the recording as one tag,
-# SPEAKING: {"v":1,"ev":[[seconds, "display name", 1 starts / 0 stops], ...]}.
-# The speech model labels voices "0", "1", ... from the sound alone, and it can
-# give two people one label. So each LINE is named from the speaking times: the
-# person who was talking for most of it. Where two talked at once, the name the
-# label usually goes with wins. A line with no clear speaker takes its label's
-# name, and a label with no clear name keeps its number, so a missing or odd log
-# changes nothing. Only the speaker field changes, never a word.
-NAME_PAD = float(os.environ.get("STT_NAME_PAD", "0.6"))        # seconds of slack either side
-NAME_SHIFT = float(os.environ.get("STT_NAME_SHIFT", "-1.0"))   # the recorder notes a speaker about this late
-NAME_MIN_OVERLAP = float(os.environ.get("STT_NAME_MIN_OVERLAP", "2.0"))   # seconds a label must share with its name
-NAME_MIN_SHARE = float(os.environ.get("STT_NAME_MIN_SHARE", "0.6"))       # share of the label's named time
-NAME_LINE_SHARE = float(os.environ.get("STT_NAME_LINE_SHARE", "0.5"))     # share of a line one person must cover
-NAME_TIE = float(os.environ.get("STT_NAME_TIE", "0.75"))                  # how close counts as talking at once
+# The recorder writes when each person's own microphone was active into the
+# recording as one tag, SPEAKING: {"v":1,"ev":[[seconds, "display name",
+# 1 starts / 0 stops], ...]}. Names come from that and from nothing else: each
+# word's time is matched to whose microphone was active then. For such a recording
+# the speech model is asked for word times and told not to guess at voices. The
+# words are the transcriber's own; only where a line breaks and whose name it
+# carries is decided here. A recording without the tag goes through untouched.
+#
+# A microphone is reported late, more when it stops than when it starts (the
+# browser waits for half a second of quiet, then another second, before "stopped").
+NAME_LEAD = float(os.environ.get("STT_NAME_LEAD", "1.0"))     # seconds a start is moved back
+NAME_TRIM = float(os.environ.get("STT_NAME_TRIM", "2.2"))     # seconds a stop is moved back
+NAME_PAUSE = float(os.environ.get("STT_NAME_PAUSE", "0.15"))  # a longer pause lets the name change
+# Talked over: when two microphones cover a stretch about equally (the second has
+# at least this share of the first), it stays with whoever was already talking.
+NAME_TIE = float(os.environ.get("STT_NAME_TIE", "0.75"))
+NAME_NEAR = float(os.environ.get("STT_NAME_NEAR", "2.0"))     # no microphone active: the nearest this close
 NAME_MAX_LEN = 60
+# What the proxy sets itself on a recording it will name.
+NAME_FIELDS = ("diarize", "timestamp_granularities", "timestamp_granularities[]")
 
 
 def _clean_name(name):
@@ -86,151 +91,110 @@ def _clean_name(name):
     return name[:NAME_MAX_LEN].strip()
 
 
-def speaking_intervals(events, end_of_audio):
-    """[[sec, name, 1|0], ...] -> {name: [[start, end], ...]}, padded by NAME_PAD."""
-    open_at, out = {}, {}
-    for ev in sorted((e for e in events if isinstance(e, (list, tuple)) and len(e) == 3),
-                     key=lambda e: float(e[0])):
-        t, name, flag = float(ev[0]) + NAME_SHIFT, _clean_name(ev[1]), int(ev[2])
-        if not name:
+def marks(events):
+    """The usable events of the tag as (seconds, name, 1|0), oldest first."""
+    out = []
+    for ev in events:
+        try:
+            seconds, name, flag = float(ev[0]), _clean_name(ev[1]), int(ev[2])
+        except (IndexError, KeyError, TypeError, ValueError):
             continue
+        if name:
+            out.append((seconds, name, flag))
+    return sorted(out, key=lambda m: m[0])
+
+
+def speaking_intervals(events, end_of_audio):
+    """{name: [[start, end], ...]}: when each microphone was active, late reports allowed for."""
+    open_at, out = {}, {}
+    for seconds, name, flag in marks(events):
         if flag and name not in open_at:
-            open_at[name] = t
+            open_at[name] = seconds - NAME_LEAD
         elif not flag and name in open_at:
-            out.setdefault(name, []).append([open_at.pop(name), t])
-    for name, t in open_at.items():
-        out.setdefault(name, []).append([t, end_of_audio])
-    padded = {}
-    for n, iv in out.items():
-        merged = padded[n] = []
-        for a, b in sorted([max(0.0, a - NAME_PAD), b + NAME_PAD] for a, b in iv):
-            if merged and a <= merged[-1][1]:
-                merged[-1][1] = max(merged[-1][1], b)
-            else:
-                merged.append([a, b])
-    return padded
+            start = open_at.pop(name)
+            out.setdefault(name, []).append([start, max(start + 0.1, seconds - NAME_TRIM)])
+    for name, start in open_at.items():
+        out.setdefault(name, []).append([start, end_of_audio])
+    return out
 
 
 def _overlap(a0, a1, intervals):
     return sum(max(0.0, min(a1, b1) - max(a0, b0)) for b0, b1 in intervals)
 
 
+def _stretches(units):
+    """Indexes of units said in one go: cut at a pause and after the end of a sentence."""
+    stretch = [0]
+    for i in range(1, len(units)):
+        before = units[i - 1]
+        if (units[i]["start"] - before["end"] > NAME_PAUSE
+                or before["text"].rstrip().endswith((".", "?", "!"))):
+            yield stretch
+            stretch = []
+        stretch.append(i)
+    yield stretch
+
+
+def name_units(units, intervals):
+    """One name (or None) for each word, from the microphones alone."""
+    names, last = [None] * len(units), None
+    for stretch in _stretches(units):
+        a0 = units[stretch[0]]["start"]
+        a1 = max(units[stretch[-1]]["end"], a0 + 0.08)
+        cover = {name: _overlap(a0, a1, spans) for name, spans in intervals.items()}
+        most = max(cover.values())
+        if most > 0:
+            close = [name for name in cover if cover[name] >= NAME_TIE * most]
+            pick = last if last in close else max(close, key=cover.get)
+        else:
+            gap, who = min((max(b0 - a1, a0 - b1), name)
+                           for name, spans in intervals.items() for b0, b1 in spans)
+            pick = who if gap <= NAME_NEAR else None
+        for i in stretch:
+            names[i] = pick
+        last = pick or last
+    return names
+
+
+def _unit(item):
+    return {"start": float(item.get("start") or 0), "end": float(item.get("end") or 0),
+            "text": str(item.get("text") or "").strip()}
+
+
 def name_the_speakers(response, events):
-    """Swap speaker labels in a verbose_json transcription for names. Returns (response, mapping)."""
+    """Rebuild the lines of a verbose_json transcription with a name on each.
+
+    Returns (response, names used). The words, joined, are what the lines said before.
+    """
     segments = response.get("segments") if isinstance(response, dict) else None
-    if not isinstance(segments, list) or not events:
-        return response, {}
-    ends = [float(sg.get("end") or 0) for sg in segments if isinstance(sg, dict)]
-    iv = speaking_intervals(events, max(ends) if ends else 0.0)
-    if not iv:
-        return response, {}
-    score = {}          # label -> {name: seconds}
-    for sg in segments:
-        if not isinstance(sg, dict) or sg.get("speaker") in (None, ""):
+    if not isinstance(segments, list):
+        return response, []
+    lines = [_unit(sg) for sg in segments if isinstance(sg, dict)]
+    lines = [line for line in lines if line["text"]]
+    words = [_unit(w) for w in response.pop("words", None) or [] if isinstance(w, dict)]
+    said = " ".join(line["text"] for line in lines).split()
+    # Word times are used only when they spell out exactly what the lines say;
+    # otherwise each line is named whole.
+    units = words if [w["text"] for w in words] == said else lines
+    if not units:
+        return response, []
+    intervals = speaking_intervals(events, max(u["end"] for u in units))
+    if not intervals:
+        return response, []
+    built = []
+    for unit, name in zip(units, name_units(units, intervals)):
+        if built and built[-1].get("speaker") == name:
+            built[-1]["end"] = unit["end"]
+            built[-1]["text"] += " " + unit["text"]
             continue
-        label = str(sg["speaker"])
-        a0, a1 = float(sg.get("start") or 0), float(sg.get("end") or 0)
-        for name, spans in iv.items():
-            score.setdefault(label, {}).setdefault(name, 0.0)
-            score[label][name] += _overlap(a0, a1, spans)
-    pairs = sorted(((sec, label, name) for label, d in score.items() for name, sec in d.items()), reverse=True)
-    mapping, used = {}, set()
-    for sec, label, name in pairs:
-        if label in mapping or name in used or sec < NAME_MIN_OVERLAP:
-            continue
-        total = sum(score[label].values())
-        if total <= 0 or sec / total < NAME_MIN_SHARE:
-            continue
-        mapping[label] = name
-        used.add(name)
-    by_time = total = 0
-    for sg in segments:
-        if not isinstance(sg, dict) or sg.get("speaker") in (None, ""):
-            continue
-        a0, a1 = float(sg.get("start") or 0), float(sg.get("end") or 0)
-        talk = {name: _overlap(a0, a1, spans) for name, spans in iv.items()}
-        best = max(talk, key=talk.get)
-        nm = mapping.get(str(sg["speaker"]))
-        total += 1
-        if nm and talk[best] > 0 and talk.get(nm, 0.0) >= NAME_TIE * talk[best]:
-            by_time += 1
-        elif talk[best] > 0 and talk[best] >= NAME_LINE_SHARE * (a1 - a0):
-            nm = best
-            by_time += 1
-        if nm:
-            sg["speaker"] = nm
-    log("  lines named from talk times: %d of %d" % (by_time, total))
-    return response, mapping
-
-
-# The speaker model in the transcription call guesses how many voices there are.
-# The speaking times say how many people actually talked, so where a second model
-# that takes a number is configured, it is told that number and its labels replace
-# the guess. Silent attendees are not counted, late joiners are. Two people on one
-# microphone are one account, so the number is then short. Any failure keeps the
-# first labels. Unset turns this off.
-DIARIZE_MODEL = os.environ.get("STT_DIARIZE_MODEL", "").strip()
-
-
-def speaker_count(events):
-    """How many different people the speaking times heard."""
-    names = set()
-    for ev in events:
-        try:
-            name = _clean_name(ev[1])
-            if name and int(ev[2]):
-                names.add(name)
-        except (IndexError, TypeError, ValueError):
-            continue
-    return len(names)
-
-
-def relabel_speakers(response, turns):
-    """Give each line the label of the turn it overlaps most. Words are untouched."""
-    spans = {}
-    for turn in turns:
-        label = str(turn["speaker"]).replace("SPEAKER_", "").lstrip("0") or "0"
-        spans.setdefault(label, []).append([float(turn["start"]), float(turn["end"])])
-    for sg in response.get("segments") or []:
-        if not isinstance(sg, dict) or "start" not in sg or "end" not in sg:
-            continue
-        a0, a1 = float(sg["start"]), float(sg["end"])
-        shared = {label: _overlap(a0, a1, iv) for label, iv in spans.items()}
-        best = max(shared, key=shared.get, default=None)
-        if best is not None and shared[best] > 0:
-            sg["speaker"] = best
-    return response
-
-
-def diarize(wav, count, auth):
-    """Ask the upstream who spoke when, telling it the number of people."""
-    nb = uuid.uuid4().hex
-    body_path = wav + ".diar"
-    with open(body_path, "wb") as o:
-        for name, val in (("model", DIARIZE_MODEL), ("num_speakers", str(count))):
-            o.write(('--%s\r\nContent-Disposition: form-data; name="%s"\r\n\r\n%s\r\n'
-                     % (nb, name, val)).encode())
-        o.write(('--%s\r\nContent-Disposition: form-data; name="file"; filename="audio.wav"\r\n'
-                 'Content-Type: audio/wav\r\n\r\n' % nb).encode())
-        with open(wav, "rb") as wf:
-            shutil.copyfileobj(wf, o, BLOCK)
-        o.write(("\r\n--%s--\r\n" % nb).encode())
-    headers = {"Content-Type": "multipart/form-data; boundary=%s" % nb,
-               "Content-Length": str(os.path.getsize(body_path))}
-    if auth:
-        headers["Authorization"] = auth
-    conn = http.client.HTTPConnection(UP_HOST, UP_PORT, timeout=UPSTREAM_TIMEOUT)
-    try:
-        with open(body_path, "rb") as bf:
-            conn.request("POST", "/v1/audio/diarization", body=bf, headers=headers)
-            resp = conn.getresponse()
-            payload = resp.read(MAX_RESPONSE + 1)
-        if resp.status != 200 or len(payload) > MAX_RESPONSE:
-            raise IOError("diarization answered %d" % resp.status)
-        return json.loads(payload).get("segments") or []
-    finally:
-        conn.close()
-        os.remove(body_path)
+        line = {"id": len(built), "start": unit["start"], "end": unit["end"], "text": unit["text"]}
+        if name:
+            line["speaker"] = name
+        built.append(line)
+    response["segments"] = built
+    log("  names from talking marks: %d %s, %d lines" %
+        (len(units), "words" if units is words else "whole lines", len(built)))
+    return response, sorted({line["speaker"] for line in built if "speaker" in line})
 
 
 def read_speaking_tag(path):
@@ -345,7 +309,6 @@ class Handler(BaseHTTPRequestHandler):
 
         tmpdir = None
         self._events = None      # one connection can carry many requests; never carry names across
-        self._wav = None
         try:
             if is_stt and length > 0:
                 tmpdir = tempfile.mkdtemp(prefix="stt-", dir=TMPDIR)
@@ -420,6 +383,14 @@ class Handler(BaseHTTPRequestHandler):
             % (before, after, after * 100.0 / max(before, 1)))
         os.remove(media)
 
+        # A recording with talking marks is named from them: ask for word times, no voice guessing.
+        if (("response_format", b"verbose_json") in fields
+                and any(flag for _, _, flag in marks(self._events))):
+            fields = [f for f in fields if f[0] not in NAME_FIELDS]
+            fields += [("diarize", b"false"), ("timestamp_granularities[]", b"word")]
+        else:
+            self._events = None
+
         with open(out_path, "wb") as o:
             for name, val in fields:
                 o.write(b"--" + nb.encode() + b"\r\n")
@@ -435,10 +406,7 @@ class Handler(BaseHTTPRequestHandler):
             with open(wav, "rb") as wf:
                 shutil.copyfileobj(wf, o, BLOCK)
             o.write(b"\r\n--" + nb.encode() + b"--\r\n")
-        if DIARIZE_MODEL and speaker_count(self._events) >= 2:
-            self._wav = wav      # removed with tmpdir
-        else:
-            os.remove(wav)
+        os.remove(wav)
         return out_path, "multipart/form-data; boundary=%s" % nb
 
     def _forward(self, method, body_file, body_len, ctype):
@@ -469,21 +437,9 @@ class Handler(BaseHTTPRequestHandler):
             events = getattr(self, "_events", None)
             if events and resp.status == 200:
                 try:
-                    doc = json.loads(payload)
-                    wav = getattr(self, "_wav", None)
-                    if wav:
-                        count = speaker_count(events)
-                        try:
-                            turns = diarize(wav, count, self.headers.get("Authorization"))
-                            doc = relabel_speakers(doc, turns)
-                            log("  speakers told: %d, turns back: %d" % (count, len(turns)))
-                        except Exception as exc:        # noqa: BLE001
-                            log("  told-number labelling skipped: %s" % exc)
-                    doc, mapping = name_the_speakers(doc, events)
-                    # Lines can be named one by one while no label gets a name
-                    # (mapping empty), so always send the reply back as named.
+                    doc, names = name_the_speakers(json.loads(payload), events)
                     payload = json.dumps(doc, ensure_ascii=False).encode("utf-8")
-                    log("  speaker names: %d of the labels named (%s)" % (len(mapping), ", ".join(sorted(mapping.values()))[:200]))
+                    log("  speaker names: %d people (%s)" % (len(names), ", ".join(names)[:200]))
                 except Exception as exc:                # noqa: BLE001
                     log("  speaker names skipped: %s" % exc)
         finally:

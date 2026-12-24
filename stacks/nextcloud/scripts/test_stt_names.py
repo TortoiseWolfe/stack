@@ -3,6 +3,8 @@ import importlib.util
 import io
 import json
 import os
+import shutil
+import tempfile
 import unittest
 from unittest import mock
 
@@ -13,94 +15,150 @@ proxy = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(proxy)
 
 
-def seg(start, end, speaker):
-    return {"start": start, "end": end, "speaker": speaker, "text": "x"}
+def mic(name, on, off=None):
+    """One stretch of a microphone as the recording's tag holds it (reports arrive late)."""
+    start = [on + proxy.NAME_LEAD, name, 1]
+    return [start] if off is None else [start, [off + proxy.NAME_TRIM, name, 0]]
 
 
-EVENTS = [[1.0, "Ann", 1], [9.0, "Ann", 0], [11.0, "Bob", 1], [20.0, "Bob", 0],
-          [22.0, "Ann", 1], [30.0, "Ann", 0]]
+def said(text, start, each=0.4):
+    """Words spoken one after another from start."""
+    return [{"text": w, "start": start + i * each, "end": start + i * each + each - 0.05}
+            for i, w in enumerate(text.split())]
+
+
+def reply(*runs):
+    """A verbose_json answer as the model gives it without voice guessing: one segment per run, plus words."""
+    words = [w for run in runs for w in run]
+    return {"text": " ".join(w["text"] for w in words), "words": words,
+            "segments": [{"id": i, "start": run[0]["start"], "end": run[-1]["end"],
+                          "text": " ".join(w["text"] for w in run)} for i, run in enumerate(runs)]}
+
+
+def lines(doc):
+    return [(s.get("speaker"), s["text"]) for s in doc["segments"]]
+
+
+EVENTS = mic("Ann", 1, 9) + mic("Ben", 11, 20) + mic("Ann", 22, 30)
 
 
 class Names(unittest.TestCase):
-    def test_labels_become_names(self):
-        doc = {"segments": [seg(1, 9, "0"), seg(11, 20, "1"), seg(22, 30, "0")]}
-        out, mapping = proxy.name_the_speakers(doc, EVENTS)
-        self.assertEqual(mapping, {"0": "Ann", "1": "Bob"})
-        self.assertEqual([s["speaker"] for s in out["segments"]], ["Ann", "Bob", "Ann"])
+    def test_each_line_gets_the_microphone_that_was_on(self):
+        doc = reply(said("one two three.", 2), said("four five.", 12), said("six seven.", 23))
+        out, names = proxy.name_the_speakers(doc, EVENTS)
+        self.assertEqual(lines(out), [("Ann", "one two three."), ("Ben", "four five."), ("Ann", "six seven.")])
+        self.assertEqual(names, ["Ann", "Ben"])
 
-    def test_labels_swapped_still_right(self):
-        doc = {"segments": [seg(1, 9, "1"), seg(11, 20, "0"), seg(22, 30, "1")]}
-        _, mapping = proxy.name_the_speakers(doc, EVENTS)
-        self.assertEqual(mapping, {"1": "Ann", "0": "Bob"})
+    def test_two_people_in_one_model_line_are_split(self):
+        doc = reply(said("yes we can.", 7) + said("no we cannot.", 12))
+        out, _ = proxy.name_the_speakers(doc, EVENTS)
+        self.assertEqual(lines(out), [("Ann", "yes we can."), ("Ben", "no we cannot.")])
+
+    def test_words_are_the_transcribers_own(self):
+        doc = reply(said("Well, the site's up.", 2), said("Is it? Yes.", 12))
+        before = " ".join(s["text"] for s in doc["segments"])
+        out, _ = proxy.name_the_speakers(doc, EVENTS)
+        self.assertEqual(" ".join(s["text"] for s in out["segments"]), before)
+        self.assertEqual(out["text"], before)
+        self.assertNotIn("words", out)
+
+    def test_voice_labels_are_never_read(self):
+        doc = reply(said("one two.", 2))
+        doc["segments"][0]["speaker"] = "7"
+        out, _ = proxy.name_the_speakers(doc, EVENTS)
+        self.assertEqual(lines(out), [("Ann", "one two.")])
+
+    def test_talked_over_stays_with_who_was_already_talking(self):
+        events = mic("Ann", 0, 10) + mic("Ben", 6, 14)
+        doc = reply(said("we should ship it", 2), said("before the meeting.", 7))
+        out, _ = proxy.name_the_speakers(doc, events)
+        self.assertEqual({name for name, _ in lines(out)}, {"Ann"})
+
+    def test_word_nobody_was_heard_near_has_no_name(self):
+        doc = reply(said("one two.", 2), said("three.", 60))
+        out, _ = proxy.name_the_speakers(doc, mic("Ann", 1, 9))
+        self.assertEqual(lines(out), [("Ann", "one two."), (None, "three.")])
+
+    def test_word_just_outside_a_microphone_takes_the_nearest(self):
+        doc = reply(said("one.", 10))
+        out, _ = proxy.name_the_speakers(doc, mic("Ann", 1, 9))
+        self.assertEqual(lines(out), [("Ann", "one.")])
+
+    def test_word_times_that_do_not_match_name_whole_lines(self):
+        doc = reply(said("one two.", 2))
+        doc["words"] = doc["words"][:1]
+        out, _ = proxy.name_the_speakers(doc, EVENTS)
+        self.assertEqual(lines(out), [("Ann", "one two.")])
 
     def test_no_events_changes_nothing(self):
-        doc = {"segments": [seg(1, 9, "0")]}
-        out, mapping = proxy.name_the_speakers(doc, [])
-        self.assertEqual(mapping, {})
-        self.assertEqual(out["segments"][0]["speaker"], "0")
+        doc = reply(said("one two.", 2))
+        out, names = proxy.name_the_speakers(doc, [])
+        self.assertEqual((lines(out), names), ([(None, "one two.")], []))
 
-    def test_two_people_under_one_label_are_named_per_line(self):
-        doc = {"segments": [seg(1, 9, "0"), seg(11, 19, "0")]}
-        out, mapping = proxy.name_the_speakers(doc, EVENTS)
-        self.assertEqual(mapping, {})
-        self.assertEqual([s["speaker"] for s in out["segments"]], ["Ann", "Bob"])
+    def test_name_is_cleaned_and_bad_events_are_skipped(self):
+        events = [["x", "Ann", 1], [1], None] + mic("Ann:\nBee", 1, 9)
+        out, _ = proxy.name_the_speakers(reply(said("one.", 2)), events)
+        self.assertEqual(lines(out), [("Ann Bee", "one.")])
 
-    def test_line_nobody_was_heard_in_keeps_number(self):
-        doc = {"segments": [seg(40, 48, "0")]}
-        out, _ = proxy.name_the_speakers(doc, EVENTS + [[31.0, "Ann", 1], [32.0, "Ann", 0]])
-        self.assertEqual(out["segments"][0]["speaker"], "0")
+    def test_late_reports_are_moved_back(self):
+        (start, end), = proxy.speaking_intervals(mic("Ann", 5, 8), 99)["Ann"]
+        self.assertAlmostEqual(start, 5.0)
+        self.assertAlmostEqual(end, 8.0)
 
-    def test_three_voices_talking_over_each_other(self):
-        events = [[0.0, "Ann", 1], [10.0, "Ann", 0], [7.0, "Bob", 1], [20.0, "Bob", 0],
-                  [18.0, "Cam", 1], [30.0, "Cam", 0]]
-        doc = {"segments": [seg(0, 9, "0"), seg(9, 19, "1"), seg(19, 30, "1")]}
-        out, _ = proxy.name_the_speakers(doc, events)
-        self.assertEqual([s["speaker"] for s in out["segments"]], ["Ann", "Bob", "Cam"])
+    def test_microphone_left_on_runs_to_the_end(self):
+        self.assertEqual(proxy.speaking_intervals(mic("Ann", 5), 99), {"Ann": [[5.0, 99]]})
 
-    def test_count_is_people_who_talked(self):
-        self.assertEqual(proxy.speaker_count(EVENTS), 2)
-        self.assertEqual(proxy.speaker_count(EVENTS + [[50.0, "Late", 1], [51.0, "Quiet", 0]]), 3)
 
-    def test_relabel_takes_most_overlap_and_keeps_words(self):
-        doc = {"segments": [dict(seg(1, 9, "0"), text="a b"), seg(11, 20, "0"), seg(40, 41, "0")]}
-        turns = [{"start": 0, "end": 10, "speaker": "SPEAKER_00"}, {"start": 10, "end": 21, "speaker": "SPEAKER_01"}]
-        out = proxy.relabel_speakers(doc, turns)
-        self.assertEqual([s["speaker"] for s in out["segments"]], ["0", "1", "0"])
-        self.assertEqual(out["segments"][0]["text"], "a b")
+class Request(unittest.TestCase):
+    """What the transcriber is asked, with and without talking marks."""
 
-    def test_words_are_untouched(self):
-        doc = {"segments": [dict(seg(1, 9, "0"), text="the exact words")]}
-        out, _ = proxy.name_the_speakers(doc, EVENTS)
-        self.assertEqual(out["segments"][0]["text"], "the exact words")
+    def sent(self, events, response_format="verbose_json"):
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp)
+        raw = os.path.join(tmp, "upload.bin")
+        parts = [('name="model"', "m"), ('name="response_format"', response_format), ('name="diarize"', "true"),
+                 ('name="file"; filename="a.ogg"', "audio")]
+        with open(raw, "wb") as f:
+            for disp, value in parts:
+                f.write(f"--B\r\nContent-Disposition: form-data; {disp}\r\n\r\n{value}\r\n".encode())
+            f.write(b"--B--\r\n")
+        h = proxy.Handler.__new__(proxy.Handler)
 
-    def test_repeated_events_are_not_counted_twice(self):
-        iv = proxy.speaking_intervals([[1.0, "Ann", 1], [2.0, "Ann", 0], [2.5, "Ann", 1], [4.0, "Ann", 0]], 10.0)
-        self.assertEqual(len(iv["Ann"]), 1)
+        def transcode(_src, dst):
+            with open(dst, "wb") as out:
+                out.write(b"wav")
+            return 3
 
-    def test_one_name_never_goes_to_two_labels(self):
-        doc = {"segments": [seg(1, 5, "0"), seg(5, 9, "1")]}
-        _, mapping = proxy.name_the_speakers(doc, EVENTS)
-        self.assertEqual(len(set(mapping.values())), len(mapping))
+        h._transcode = transcode
+        with mock.patch.object(proxy, "read_speaking_tag", return_value=events):
+            path, _ = h._rebuild(tmp, raw, "multipart/form-data; boundary=B", 0)
+        with open(path, "rb") as f:
+            return f.read(), h._events
 
-    def test_name_is_cleaned(self):
-        self.assertEqual(proxy._clean_name("A\nB: C"), "A B C")
-        self.assertEqual(len(proxy._clean_name("x" * 200)), proxy.NAME_MAX_LEN)
+    def test_marked_recording_asks_for_word_times_and_no_voice_guessing(self):
+        body, events = self.sent(EVENTS)
+        self.assertIn(b'name="diarize"\r\n\r\nfalse\r\n', body)
+        self.assertIn(b'name="timestamp_granularities[]"\r\n\r\nword\r\n', body)
+        self.assertNotIn(b"true", body)
+        self.assertEqual(events, EVENTS)
 
-    def test_speaking_times_are_moved_back(self):
-        iv = proxy.speaking_intervals([[10.0, "Ann", 1], [20.0, "Ann", 0]], 50.0)
-        self.assertAlmostEqual(iv["Ann"][0][0], 10.0 + proxy.NAME_SHIFT - proxy.NAME_PAD)
-        self.assertAlmostEqual(iv["Ann"][0][1], 20.0 + proxy.NAME_SHIFT + proxy.NAME_PAD)
+    def test_unmarked_recording_is_asked_as_before(self):
+        body, events = self.sent([])
+        self.assertIn(b'name="diarize"\r\n\r\ntrue\r\n', body)
+        self.assertNotIn(b"timestamp_granularities", body)
+        self.assertFalse(events)
 
-    def test_open_speaking_runs_to_end(self):
-        iv = proxy.speaking_intervals([[5.0, "Ann", 1]], 50.0)
-        self.assertEqual(iv["Ann"][0][1], 50.0 + proxy.NAME_PAD)
+    def test_plain_text_request_is_left_alone(self):
+        body, events = self.sent(EVENTS, "json")
+        self.assertNotIn(b"timestamp_granularities", body)
+        self.assertFalse(events)
 
 
 class Reply(unittest.TestCase):
     """The reply Talk receives, not only the object name_the_speakers returns."""
 
-    def test_lines_named_one_by_one_reach_the_reply(self):
-        sent = json.dumps({"segments": [seg(1, 9, "0"), seg(11, 19, "0")]}).encode()
+    def test_names_reach_the_reply(self):
+        sent = json.dumps(reply(said("one two.", 2), said("three.", 12))).encode()
 
         class Reply200:
             status = 200
@@ -135,13 +193,12 @@ class Reply(unittest.TestCase):
 
         h = proxy.Handler.__new__(proxy.Handler)
         h.path, h.headers, h.wfile = "/v1/audio/transcriptions", {}, io.BytesIO()
-        h._events, h._wav = EVENTS, None
+        h._events = EVENTS
         h.send_response = h.send_header = lambda *a: None
         h.end_headers = lambda: None
         with mock.patch.object(proxy.http.client, "HTTPConnection", Upstream):
             h._forward("POST", io.BytesIO(b""), 0, None)
-        names = [s["speaker"] for s in json.loads(h.wfile.getvalue())["segments"]]
-        self.assertEqual(names, [EVENTS[0][1], EVENTS[2][1]])
+        self.assertEqual(lines(json.loads(h.wfile.getvalue())), [("Ann", "one two."), ("Ben", "three.")])
 
 
 if __name__ == "__main__":
