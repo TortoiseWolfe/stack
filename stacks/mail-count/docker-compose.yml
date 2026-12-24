@@ -1,0 +1,129 @@
+x-deploy-defaults: &deploy-defaults
+  restart_policy:
+    condition: any
+    delay: 5s
+  placement:
+    constraints:
+      - node.role == manager
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "5m"
+    max-file: "3"
+
+networks:
+  authentik:
+    external: true
+    name: ${AUTHENTIK_NETWORK:?AUTHENTIK_NETWORK not set}
+  nextcloud:
+    external: true
+    name: ${NEXTCLOUD_NETWORK:?NEXTCLOUD_NETWORK not set}
+  bigcapital:
+    external: true
+    name: ${BIGCAPITAL_NETWORK:?BIGCAPITAL_NETWORK not set}
+  website:
+    external: true
+    name: ${WEBSITE_NETWORK:?WEBSITE_NETWORK not set}
+  # For apps that only share a public network with us: they join this one.
+  mail_count:
+    driver: overlay
+    attachable: true
+
+configs:
+  relay_py:
+    name: mail_count_relay_v1
+    file: ./scripts/relay.py
+  totals_php:
+    name: mail_count_totals_v1
+    file: ./scripts/totals.php
+
+volumes:
+  data:
+  nextcloud_html:
+    external: true
+    name: ${NEXTCLOUD_HTML_VOLUME:?NEXTCLOUD_HTML_VOLUME not set}
+
+services:
+  relay:
+    image: ${PYTHON_IMAGE:-python:3.13-alpine@sha256:2d9aefe2fef018a7eb2c13064c89c71929800fd2e5dccdbf52ea5da5bb8d929a}
+    command: ["python3", "/relay.py"]
+    cap_drop: [ALL]
+    stop_grace_period: 30s
+    configs:
+      - source: relay_py
+        target: /relay.py
+        mode: 0444
+    environment:
+      # The port an app connects to is how it is named in the counts.
+      APPS: ${APPS:-2501=authentik,2502=nextcloud,2503=bigcapital,2504=website,2505=mastodon,2506=kuma,2507=hubzilla}
+      UPSTREAM_HOST: ${UPSTREAM_HOST:-smtp.resend.com}
+      UPSTREAM_PORT: ${UPSTREAM_PORT:-587}
+      # 0 only for a test sink. With Resend this sends the app's password unencrypted.
+      UPSTREAM_STARTTLS: ${UPSTREAM_STARTTLS:-1}
+    volumes:
+      - data:/data
+    networks:
+      authentik:
+        aliases: [mail-count]
+      nextcloud:
+        aliases: [mail-count]
+      bigcapital:
+        aliases: [mail-count]
+      website:
+        aliases: [mail-count]
+      mail_count:
+        aliases: [mail-count]
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import socket; socket.create_connection(('127.0.0.1', 2500), 3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    logging: *logging
+    deploy:
+      <<: *deploy-defaults
+      replicas: 2
+      update_config:
+        order: start-first
+        failure_action: rollback
+        monitor: 30s
+      resources:
+        limits:
+          memory: ${MEM_LIMIT_RELAY:-128M}
+
+  totals:
+    # The image Nextcloud itself is running, so occ matches and nothing is pulled.
+    image: ${NEXTCLOUD_IMAGE:?NEXTCLOUD_IMAGE not set}
+    entrypoint: ["php", "/totals.php"]
+    user: www-data
+    working_dir: /var/www/html
+    configs:
+      - source: totals_php
+        target: /totals.php
+        mode: 0444
+    environment:
+      TZ: ${TZ:-America/New_York}
+      ALERT_USER: ${ALERT_USER:?ALERT_USER not set}
+      ALERT_AT: ${ALERT_AT:-50,80}
+      DAILY_LIMIT: ${DAILY_LIMIT:-100}
+      REPORT_FOLDER: ${REPORT_FOLDER:-Email counts}
+      STATE_DIR: /data/state
+    volumes:
+      - data:/data
+      - nextcloud_html:/var/www/html
+    networks:
+      - nextcloud
+    healthcheck:
+      test: ["CMD-SHELL", "grep -qa totals /proc/1/cmdline"]
+      interval: 60s
+      timeout: 5s
+      retries: 3
+    logging: *logging
+    deploy:
+      <<: *deploy-defaults
+      update_config:
+        order: stop-first
+      resources:
+        limits:
+          memory: ${MEM_LIMIT_TOTALS:-256M}
