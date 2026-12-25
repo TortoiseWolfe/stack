@@ -58,6 +58,13 @@ class Scrub(unittest.TestCase):
         for line, value in cases.items():
             self.assertNotIn(value, flightrec.scrub(line), line[:40])
 
+    def test_an_open_quote_does_not_uncover_the_next_secret(self):
+        for quote in ("'", '"'):
+            for value in ("hunter2", "!hunter2"):
+                for between in ("\n", " "):
+                    line = f"secret={quote}abc{between}user password={quote}{value}{quote}"
+                    self.assertNotIn("hunter2", flightrec.scrub(line), line)
+
     def test_a_very_long_line_does_not_stall(self):
         for piece in ("a", "a.", "a/", "A1/", "eyJ-", "password", "password ", "a://a:", "x@", "\\\"",
                       "password" + " " * 500, "password" * 8 + " " * 4000, "password=\"", "secret='x"):

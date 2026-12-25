@@ -34,17 +34,21 @@ ATTRS = {"name": "name", "image": "image", "exitCode": "exit", "signal": "signal
 
 SECRET_WORDS = (r"pass(?:word|wd|phrase)?|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|"
                 r"client[_-]?key|authorization|credentials?|cookie|session[_-]?id|salt")
+LABEL = (r"(?i)((?:" + SECRET_WORDS + r")[\w.-]{0,64})"
+         r"((?:\\{0,8}[\"'])?\s*(?:=>|[:=])\s*|\s+is\s+)")
 # Every repeat is bounded or starts at one place per run, so a very long line cannot stall the recorder.
 SCRUB = [
     (re.compile(r"-----BEGIN [A-Z ]{0,40}PRIVATE KEY-----.*?(-----END [A-Z ]{0,40}PRIVATE KEY-----|\Z)", re.S),
      "<private-key>"),
     (re.compile(r"(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{6,}"), r"\1 <redacted>"),
-    # name, then = : => or "is", then a value: plain, quoted, quoted inside escaped JSON, or cut off mid-quote.
-    (re.compile(r"(?i)((?:" + SECRET_WORDS + r")[\w.-]{0,64})"
-                r"((?:\\{0,8}[\"'])?\s*(?:=>|[:=])\s*|\s+is\s+)"
-                r"((\\{1,8})\"[^\n]{0,400}?(?<!\\)\4\""
-                r"|\"(?:\\[\s\S]|[^\"\\]){0,4000}\""
-                r"|'(?:\\[\s\S]|[^'\\]){0,4000}'"
+    # name, then = : => or "is", then a value. First every value that is complete on its own line, so an
+    # open quote further up cannot pair with its quote and leave it showing.
+    (re.compile(LABEL + r"((\\{1,8})\"[^\n]{0,400}?(?<!\\)\4\""
+                r"|\"(?:\\.|[^\"\\\n]){0,4000}\"(?!\w)"
+                r"|'(?:\\.|[^'\\\n]){0,4000}'(?!\w))"), r"\1\2<redacted>"),
+    # Then quoted over several lines, quoted and never closed (hide the rest of the line), or plain.
+    (re.compile(LABEL + r"(\"(?:\\[\s\S]|[^\"\\]){0,4000}\"(?!\w)"
+                r"|'(?:\\[\s\S]|[^'\\]){0,4000}'(?!\w)"
                 r"|\\{0,8}[\"'][^\n]*"
                 r"|[^\s,;&}\]]+)"), r"\1\2<redacted>"),
     (re.compile(r"(?i)(--?(?:" + SECRET_WORDS + r")[= ])\S+"), r"\1<redacted>"),
