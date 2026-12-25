@@ -1,0 +1,55 @@
+# The other half of the flight recorder, on a DIFFERENT server from the one it watches. It copies the recorded
+# lines every few seconds, keeps them, and reports to three Uptime Kuma push monitors: readings arriving,
+# a group of services stopping together, disk moving by gigabytes.
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: ${LOG_MAX_SIZE:-10m}
+    max-file: "${LOG_MAX_FILE:-3}"
+
+volumes:
+  flightrec_copy:
+    driver: local
+
+configs:
+  flightrec_py:
+    name: ${INSTANCE_NAME:?INSTANCE_NAME not set}_flightrec_${SCRIPT_VERSION:-v1}
+    file: ../flight-recorder/flightrec.py
+
+services:
+  watcher:
+    image: python:${PYTHON_VERSION:-3.13-alpine@sha256:2dafa4c95926379dcc636436837cce19e084c7c42cf65f141e011529febca06e}
+    command: ["python3", "-u", "/app/flightrec.py", "watch"]
+    environment:
+      SOURCE_URL: ${SOURCE_URL:?SOURCE_URL not set}
+      PULL_TOKEN: ${PULL_TOKEN:?PULL_TOKEN not set}
+      KUMA_ALIVE: ${KUMA_ALIVE:?KUMA_ALIVE not set}
+      KUMA_RESTARTS: ${KUMA_RESTARTS:?KUMA_RESTARTS not set}
+      KUMA_DISK: ${KUMA_DISK:?KUMA_DISK not set}
+      SILENCE_SECONDS: ${SILENCE_SECONDS:-300}
+      RESTART_COUNT: ${RESTART_COUNT:-3}
+      RESTART_WINDOW_SECONDS: ${RESTART_WINDOW_SECONDS:-120}
+      DISK_GB: ${DISK_GB:-5}
+      DISK_WINDOW_SECONDS: ${DISK_WINDOW_SECONDS:-1800}
+      IGNORE_NAMES: ${IGNORE_NAMES:-}
+      KEEP_DAYS: ${KEEP_DAYS:-30}
+      MAX_MB: ${MAX_MB:-200}
+    read_only: true
+    cap_drop: [ALL]
+    configs:
+      - source: flightrec_py
+        target: /app/flightrec.py
+    volumes:
+      - flightrec_copy:/data
+    logging: *logging
+    deploy:
+      replicas: 1
+      update_config:
+        order: stop-first
+      restart_policy:
+        condition: any
+        delay: 5s
+        max_attempts: 0
+      resources:
+        limits:
+          memory: ${MEM_LIMIT:-96M}

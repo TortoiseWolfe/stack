@@ -1,0 +1,112 @@
+# Flight recorder, on the server being watched. Writes every container and service event to its own volume and
+# serves those lines, scrubbed, to the watcher on another server (../flight-recorder-watch).
+# The Docker socket is only reachable through socket-proxy, on a network no other stack can join, and only for
+# the event stream, the container list and container logs. The recorder can therefore still read any container's
+# log output, though it only asks for the stacks in TAIL_STACKS; it cannot read environment values or change
+# anything.
+# One manager node. A second node needs its own recorder and route.
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: ${LOG_MAX_SIZE:-10m}
+    max-file: "${LOG_MAX_FILE:-3}"
+
+networks:
+  traefik_net:
+    external: true
+    name: ${TRAEFIK_NETWORK:-traefik_net}
+  socket:
+    driver: overlay
+    internal: true
+
+volumes:
+  flightrec_data:
+    driver: local
+
+configs:
+  flightrec_py:
+    name: ${INSTANCE_NAME:?INSTANCE_NAME not set}_flightrec_${SCRIPT_VERSION:-v1}
+    file: ./flightrec.py
+
+services:
+  socket-proxy:
+    image: wollomatic/socket-proxy:${SOCKET_PROXY_VERSION:-1.14.0@sha256:fead157c4de4092461267092be49c993c2e6dd296a54c89ed04b8c870016b045}
+    user: "0:0"
+    read_only: true
+    cap_drop: [ALL]
+    command:
+      - "-listenip=0.0.0.0"
+      - "-allowfrom=0.0.0.0/0"
+      - "-allowGET=/v1\\.[0-9]{2}/(events|containers/json|containers/[a-f0-9]{64}/logs)"
+      - "-watchdoginterval=300"
+      - "-stoponwatchdog"
+      - "-allowhealthcheck"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    networks: [socket]
+    logging: *logging
+    healthcheck:
+      test: ["CMD", "./healthcheck"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    deploy:
+      replicas: 1
+      update_config:
+        order: stop-first
+      restart_policy:
+        condition: any
+        delay: 5s
+        max_attempts: 0
+      placement:
+        constraints:
+          - ${PLACEMENT_CONSTRAINT:-node.role == manager}
+      resources:
+        limits:
+          memory: ${MEM_LIMIT_PROXY:-32M}
+
+  recorder:
+    image: python:${PYTHON_VERSION:-3.13-alpine@sha256:2dafa4c95926379dcc636436837cce19e084c7c42cf65f141e011529febca06e}
+    command: ["python3", "-u", "/app/flightrec.py", "record"]
+    environment:
+      DOCKER_API: http://socket-proxy:2375
+      NODE: "{{.Node.Hostname}}"
+      PULL_TOKEN: ${PULL_TOKEN:?PULL_TOKEN not set}
+      KEEP_DAYS: ${KEEP_DAYS:-30}
+      MAX_MB: ${MAX_MB:-200}
+      # Stacks whose failing containers keep their last 40 log lines: our own stack names, comma separated.
+      TAIL_STACKS: ${TAIL_STACKS:-}
+    read_only: true
+    cap_drop: [ALL]
+    configs:
+      - source: flightrec_py
+        target: /app/flightrec.py
+    volumes:
+      - flightrec_data:/data
+    networks: [socket, traefik_net]
+    logging: *logging
+    deploy:
+      replicas: 1
+      update_config:
+        order: stop-first
+      restart_policy:
+        condition: any
+        delay: 5s
+        max_attempts: 0
+      placement:
+        constraints:
+          - ${PLACEMENT_CONSTRAINT:-node.role == manager}
+      resources:
+        limits:
+          memory: ${MEM_LIMIT:-128M}
+      labels:
+        - "traefik.enable=true"
+        - "traefik.swarm.network=${TRAEFIK_NETWORK:-traefik_net}"
+        - "traefik.http.routers.${INSTANCE_NAME}.rule=Host(`${DOMAIN:?DOMAIN not set}`) && Path(`/lines`)"
+        - "traefik.http.routers.${INSTANCE_NAME}.entrypoints=${TRAEFIK_ENTRYPOINT:-websecure}"
+        - "traefik.http.routers.${INSTANCE_NAME}.tls=true"
+        - "traefik.http.routers.${INSTANCE_NAME}.tls.certresolver=${TRAEFIK_CERT_RESOLVER:-le}"
+        - "traefik.http.routers.${INSTANCE_NAME}.middlewares=${INSTANCE_NAME}-ipallow"
+        - "traefik.http.middlewares.${INSTANCE_NAME}-ipallow.ipallowlist.sourcerange=${WATCHER_CIDRS:?WATCHER_CIDRS not set}"
+        - "traefik.http.routers.${INSTANCE_NAME}.service=${INSTANCE_NAME}"
+        - "traefik.http.services.${INSTANCE_NAME}.loadbalancer.server.port=8080"
