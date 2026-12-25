@@ -64,7 +64,15 @@ createdb -O authentik authentik
 gunzip -c /backups/authentik-DATE.sql.gz | psql -q -v ON_ERROR_STOP=1 -d authentik
 ```
 
-and scale both back up. To get files back from the bucket first, run
+Uploaded files are restored while both are still at 0, from a one-off container of the
+`db` image with the stack's `authentik-data` volume at `/data` and `authentik-backups`
+at `/backups`:
+
+```
+tar -xzf /backups/authentik-DATE.data.tar.gz -C /data
+```
+
+Then scale both back up. To get files back from the bucket first, run
 `rclone copy sealed: /some/dir` with the same settings `offsite` uses.
 
 ## Removing
