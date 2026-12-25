@@ -29,6 +29,29 @@ class Scrub(unittest.TestCase):
         for line, value in fakes.items():
             self.assertNotIn(value, flightrec.scrub(line), line)
 
+    def test_secrets_in_addresses_slashes_and_escaped_json_are_gone(self):
+        token = "9f8e7d6c5b4a" * 3
+        base64ish = "wJalr9XUtn" + "FEMI/K7MDENG/bPxRfiCY" + "fakeFAKEkey"
+        cases = {
+            "GET /reset/" + token + " 200": token,
+            "signed with " + base64ish + " ok": "K7MDENG",
+            r'{"msg":"{\"password\":\"made up words\"}"}': "up words",
+            r'password="ab\"cdFAKE" next': "cdFAKE",
+            r'{\"token\":\"ab\\\"zzFAKE\"} ok': "zzFAKE",
+            'password="half a phrase that was cut': "a phrase",
+        }
+        for line, value in cases.items():
+            self.assertNotIn(value, flightrec.scrub(line), line)
+        path = "open /var/www/html/data/appdata_abc/preview/files failed"
+        self.assertEqual(flightrec.scrub(path), path)
+
+    def test_a_very_long_line_does_not_stall(self):
+        for piece in ("a", "a.", "a/", "A1/", "eyJ-", "password", "password ", "a://a:", "x@", "\\\""):
+            line = (piece * 65536)[:65536]
+            start = time.monotonic()
+            flightrec.scrub(line)
+            self.assertLess(time.monotonic() - start, 2.0, piece)
+
     def test_ordinary_lines_survive(self):
         for line in ("Exited with code 137 after 12 seconds", "GET /status.php 200 3ms",
                      "nextcloud_app.1.abc restarted"):

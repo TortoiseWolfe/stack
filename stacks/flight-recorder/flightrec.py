@@ -34,21 +34,33 @@ ATTRS = {"name": "name", "image": "image", "exitCode": "exit", "signal": "signal
 
 SECRET_WORDS = (r"pass(?:word|wd|phrase)?|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|"
                 r"client[_-]?key|authorization|credentials?|cookie|session[_-]?id|salt")
+# Every repeat is bounded or starts at one place per run, so a very long line cannot stall the recorder.
 SCRUB = [
-    (re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(-----END [A-Z ]*PRIVATE KEY-----|\Z)", re.S), "<private-key>"),
-    (re.compile(r"(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{6,}"), r"\1 <redacted>"),
-    (re.compile(r"(?i)([\w.-]*(?:" + SECRET_WORDS + r")[\w.-]*)([\"']?\s*(?:=>|[:=])\s*|\s+is\s+)"
-                r"(\"[^\"]*\"|'[^']*'|[^\s,;&}\]]+)"), r"\1\2<redacted>"),
+    (re.compile(r"-----BEGIN [A-Z ]{0,40}PRIVATE KEY-----.*?(-----END [A-Z ]{0,40}PRIVATE KEY-----|\Z)", re.S),
+     "<private-key>"),
+    (re.compile(r"(?i)\b(bearer|basic)\s{1,8}[A-Za-z0-9._~+/=-]{6,}"), r"\1 <redacted>"),
+    # name, then = : => or "is", then a value: plain, quoted, quoted inside escaped JSON, or cut off mid-quote.
+    (re.compile(r"(?i)((?:" + SECRET_WORDS + r")[\w.-]{0,64})"
+                r"((?:\\{0,8}[\"'])?\s{0,16}(?:=>|[:=])\s{0,16}|\s{1,8}is\s{1,8})"
+                r"((\\{1,8})\"[^\n]{0,400}?(?<!\\)\4\""
+                r"|\"(?:\\.|[^\"\\\n])*\""
+                r"|'(?:\\.|[^'\\\n])*'"
+                r"|\\{0,8}[\"'][^\n]*"
+                r"|[^\s,;&}\]]+)"), r"\1\2<redacted>"),
     (re.compile(r"(?i)(--?(?:" + SECRET_WORDS + r")[= ])\S+"), r"\1<redacted>"),
-    (re.compile(r"(\b[a-z][a-z0-9+.-]*://)[^/\s:@]*:[^/\s@]+@"), r"\1<redacted>@"),
-    (re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]*"), "<jwt>"),
+    (re.compile(r"(\b[a-z][a-z0-9+.-]{0,32}://)[^/\s:@]{0,256}:[^/\s@]{1,256}@"), r"\1<redacted>@"),
+    (re.compile(r"\beyJ[A-Za-z0-9_-]{8,2000}\.[A-Za-z0-9_-]{4,4000}\.[A-Za-z0-9_-]*"), "<jwt>"),
     (re.compile(r"\b(?:re_|sk-|sk_|pk_live_|rk_|ghp_|gho_|ghs_|github_pat_|glpat-|xox[abprs]-|AKIA)[A-Za-z0-9_-]{12,}"),
      "<key>"),
     (re.compile(r"\$(?:2[abxy]|apr1|argon2[id]{1,2}|[156y])\$[^\s\"']{10,}"), "<hash>"),
-    (re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+"), "<email>"),
+    (re.compile(r"[\w.+-]{1,64}@[\w-]{1,64}(?:\.[\w-]{1,64}){1,8}"), "<email>"),
     # Anything long that mixes letters and digits is treated as a key, whatever it is called.
-    (re.compile(r"(?<![\w/+=-])(?=[A-Za-z0-9+/_=-]*[0-9])(?=[A-Za-z0-9+/_=-]*[A-Za-z])[A-Za-z0-9+_=-]{32,}"),
+    # A slash is a boundary, so a token inside a web address is judged on its own.
+    (re.compile(r"(?<![\w+=-])(?=[A-Za-z0-9+_=-]*[0-9])(?=[A-Za-z0-9+_=-]*[A-Za-z])[A-Za-z0-9+_=-]{32,}"),
      "<long-value>"),
+    # Base64 keys contain slashes: long, with capitals, small letters and a digit. A plain path can match too.
+    (re.compile(r"(?<![A-Za-z0-9+/])(?=[A-Za-z0-9+/]{32})(?=[A-Za-z0-9+/]*[0-9])(?=[A-Za-z0-9+/]*[A-Z])"
+                r"(?=[A-Za-z0-9+/]*[a-z])[A-Za-z0-9+/]{32,}={0,2}"), "<long-value>"),
 ]
 
 
@@ -179,7 +191,7 @@ def log_tail(container_id, lines=40):
     except (OSError, ValueError) as err:
         return [f"(log not readable: {type(err).__name__})"]
     # Scrub the whole block first, so a key block that spans lines is caught, then cut long lines.
-    return [line[:400] for line in scrub(text).splitlines()[-lines:]]
+    return [line[:400] for line in scrub("\n".join(x[:4000] for x in text.splitlines())).splitlines()[-lines:]]
 
 
 def to_record(event):
