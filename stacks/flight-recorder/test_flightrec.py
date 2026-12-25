@@ -45,8 +45,22 @@ class Scrub(unittest.TestCase):
         path = "open /var/www/html/data/appdata_abc/preview/files failed"
         self.assertEqual(flightrec.scrub(path), path)
 
+    def test_padding_and_line_breaks_do_not_hide_a_secret_from_the_scrubber(self):
+        wide = " " * 200
+        cases = {
+            "password" + wide + "=" + wide + "paddedFAKE": "paddedFAKE",
+            "token" + wide + "is" + wide + "spokenFAKE": "spokenFAKE",
+            "Authorization Bearer" + wide + "carriedFAKE": "carriedFAKE",
+            'secret="first part\nsecondFAKE line" after': "secondFAKE",
+            "secret: 'first part\nthirdFAKE line'": "thirdFAKE",
+            "postgres://app:" + "longwordFAKE" * 40 + "@db/x": "longwordFAKE",
+        }
+        for line, value in cases.items():
+            self.assertNotIn(value, flightrec.scrub(line), line[:40])
+
     def test_a_very_long_line_does_not_stall(self):
-        for piece in ("a", "a.", "a/", "A1/", "eyJ-", "password", "password ", "a://a:", "x@", "\\\""):
+        for piece in ("a", "a.", "a/", "A1/", "eyJ-", "password", "password ", "a://a:", "x@", "\\\"",
+                      "password" + " " * 500, "password" * 8 + " " * 4000, "password=\"", "secret='x"):
             line = (piece * 65536)[:65536]
             start = time.monotonic()
             flightrec.scrub(line)

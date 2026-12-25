@@ -38,17 +38,17 @@ SECRET_WORDS = (r"pass(?:word|wd|phrase)?|pwd|secret|token|api[_-]?key|access[_-
 SCRUB = [
     (re.compile(r"-----BEGIN [A-Z ]{0,40}PRIVATE KEY-----.*?(-----END [A-Z ]{0,40}PRIVATE KEY-----|\Z)", re.S),
      "<private-key>"),
-    (re.compile(r"(?i)\b(bearer|basic)\s{1,8}[A-Za-z0-9._~+/=-]{6,}"), r"\1 <redacted>"),
+    (re.compile(r"(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{6,}"), r"\1 <redacted>"),
     # name, then = : => or "is", then a value: plain, quoted, quoted inside escaped JSON, or cut off mid-quote.
     (re.compile(r"(?i)((?:" + SECRET_WORDS + r")[\w.-]{0,64})"
-                r"((?:\\{0,8}[\"'])?\s{0,16}(?:=>|[:=])\s{0,16}|\s{1,8}is\s{1,8})"
+                r"((?:\\{0,8}[\"'])?\s*(?:=>|[:=])\s*|\s+is\s+)"
                 r"((\\{1,8})\"[^\n]{0,400}?(?<!\\)\4\""
-                r"|\"(?:\\.|[^\"\\\n])*\""
-                r"|'(?:\\.|[^'\\\n])*'"
+                r"|\"(?:\\[\s\S]|[^\"\\]){0,4000}\""
+                r"|'(?:\\[\s\S]|[^'\\]){0,4000}'"
                 r"|\\{0,8}[\"'][^\n]*"
                 r"|[^\s,;&}\]]+)"), r"\1\2<redacted>"),
     (re.compile(r"(?i)(--?(?:" + SECRET_WORDS + r")[= ])\S+"), r"\1<redacted>"),
-    (re.compile(r"(\b[a-z][a-z0-9+.-]{0,32}://)[^/\s:@]{0,256}:[^/\s@]{1,256}@"), r"\1<redacted>@"),
+    (re.compile(r"(\b[a-z][a-z0-9+.-]{0,32}://)[^/\s:@]*:[^/\s@]+@"), r"\1<redacted>@"),
     (re.compile(r"\beyJ[A-Za-z0-9_-]{8,2000}\.[A-Za-z0-9_-]{4,4000}\.[A-Za-z0-9_-]*"), "<jwt>"),
     (re.compile(r"\b(?:re_|sk-|sk_|pk_live_|rk_|ghp_|gho_|ghs_|github_pat_|glpat-|xox[abprs]-|AKIA)[A-Za-z0-9_-]{12,}"),
      "<key>"),
