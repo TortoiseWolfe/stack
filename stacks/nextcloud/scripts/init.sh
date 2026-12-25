@@ -355,8 +355,8 @@ if [ "$TALK_ENABLED" = true ]; then
       _app=custom_apps/integration_openai
       if grep -q formatSpeakerTurns "$_app/lib/Service/OpenAiAPIService.php"; then
         log "speaker patch already applied"
-      elif [ "$(sha256sum "$_app/lib/Service/OpenAiAPIService.php" | cut -d' ' -f1)" = 6aa5406973c6c4a27fbc93b78d4eed97e2b8e8a88a766539d5cd7491cd5c569f ]; then
-        patch -p1 -d "$_app" --fuzz=0 < /speaker-turns.patch >/dev/null || die "speaker patch failed to apply"
+      elif [ "$(sha256sum "$_app/lib/Service/OpenAiAPIService.php" | cut -d' ' -f1)" = 27616b5967dceee63411249fb94e4044370c0dac2c301bb89b2110d237aaac59 ]; then
+        patch -p1 -d "$_app" --fuzz=0 --no-backup-if-mismatch < /speaker-turns.patch >/dev/null || die "speaker patch failed to apply"
         occ app:disable integration_openai >/dev/null
         occ app:enable integration_openai >/dev/null
         log "speaker patch applied"
@@ -376,7 +376,7 @@ if [ "$TALK_ENABLED" = true ]; then
         if { [ -f "$_copy/appinfo/signature.json" ] \
               || mv "$_copy/appinfo/signature.released.json" "$_copy/appinfo/signature.json"; } \
           && rm -f "$_copy/appinfo/signature.released.json" \
-          && patch -R -p1 -d "$_copy" --fuzz=0 < /speaker-turns.patch >/dev/null \
+          && patch -R -p1 -d "$_copy" --fuzz=0 --no-backup-if-mismatch < /speaker-turns.patch >/dev/null \
           && occ integrity:check-app integration_openai --path="$_copy"; then
           [ ! -f "$_sig" ] || mv "$_sig" "$_released"
           log "patched app verified: the signed release plus our speaker patch, nothing else"
