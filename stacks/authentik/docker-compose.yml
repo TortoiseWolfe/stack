@@ -1,4 +1,5 @@
 services:
+  # Backups: README, "Backup and restore".
   db:
     image: postgres:${AUTHENTIK_DB_VERSION:-16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93}
     environment:
@@ -103,6 +104,88 @@ services:
         limits:
           memory: ${MEM_LIMIT_WORKER:-1G}
 
+  # Once a day: database and /data into the authentik-backups volume.
+  backup:
+    image: postgres:${AUTHENTIK_DB_VERSION:-16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93}
+    command: ["sh", "/scripts/backup.sh"]
+    environment:
+      PGHOST: db
+      PGDATABASE: ${DB_NAME:-authentik}
+      PGUSER: ${DB_USER:-authentik}
+      PGPASSWORD: ${DB_PASSWORD:?DB_PASSWORD not set}
+      BACKUP_HOUR: ${BACKUP_HOUR:-3}
+      BACKUP_KEEP_DAYS: ${BACKUP_KEEP_DAYS:-14}
+      # Called after each good backup, e.g. an Uptime Kuma push monitor.
+      BACKUP_PING_URL: ${BACKUP_PING_URL:-}
+      TZ: ${TZ:-America/New_York}
+    volumes:
+      - authentik-backups:/backups
+      - authentik-data:/data:ro
+    configs:
+      - source: authentik_backup
+        target: /scripts/backup.sh
+        mode: 0555
+    networks:
+      - authentik_internal
+      # Only to reach the monitor behind BACKUP_PING_URL by its service name.
+      - traefik_net
+    depends_on:
+      - db
+    healthcheck:
+      # Unhealthy when the newest dump is older than 26 hours.
+      test: ["CMD-SHELL", "find /backups -name 'authentik-*.sql.gz' -mmin -1560 | grep -q ."]
+      interval: 10m
+      timeout: 30s
+      retries: 3
+      start_period: 10m
+    deploy:
+      replicas: 1
+      placement:
+        constraints:
+          - node.role == manager
+      update_config:
+        order: stop-first
+      restart_policy:
+        condition: any
+      resources:
+        limits:
+          memory: ${MEM_LIMIT_BACKUP:-256M}
+
+  # Off until there is a bucket: set the OFFSITE values and OFFSITE_REPLICAS=1.
+  offsite:
+    image: rclone/rclone:${RCLONE_VERSION:-1.76.1@sha256:62dae32d3bf7a5d665b6bdb184ae8a154f94a4ef3481de0172d9f25768166134}
+    entrypoint: ["sh", "/scripts/offsite.sh"]
+    environment:
+      OFFSITE_PASSPHRASE: ${OFFSITE_PASSPHRASE:-}
+      OFFSITE_BUCKET_PATH: ${OFFSITE_BUCKET_PATH:-}
+      RCLONE_CONFIG_STORE_TYPE: s3
+      RCLONE_CONFIG_STORE_PROVIDER: ${OFFSITE_PROVIDER:-Other}
+      RCLONE_CONFIG_STORE_ENDPOINT: ${OFFSITE_ENDPOINT:-}
+      RCLONE_CONFIG_STORE_REGION: ${OFFSITE_REGION:-}
+      RCLONE_CONFIG_STORE_ACCESS_KEY_ID: ${OFFSITE_ACCESS_KEY:-}
+      RCLONE_CONFIG_STORE_SECRET_ACCESS_KEY: ${OFFSITE_SECRET_KEY:-}
+      TZ: ${TZ:-America/New_York}
+    volumes:
+      - authentik-backups:/backups:ro
+    configs:
+      - source: authentik_offsite
+        target: /scripts/offsite.sh
+        mode: 0555
+    networks:
+      - authentik_internal
+    deploy:
+      replicas: ${OFFSITE_REPLICAS:-0}
+      placement:
+        constraints:
+          - node.role == manager
+      update_config:
+        order: stop-first
+      restart_policy:
+        condition: any
+      resources:
+        limits:
+          memory: ${MEM_LIMIT_OFFSITE:-256M}
+
 networks:
   traefik_net:
     external: true
@@ -116,7 +199,14 @@ configs:
   authentik_mfa_gate:
     name: ${INSTANCE_NAME}_mfa_gate_2
     file: ./blueprints/mfa-gate.yaml
+  authentik_backup:
+    name: ${INSTANCE_NAME}_backup_1
+    file: ./scripts/backup.sh
+  authentik_offsite:
+    name: ${INSTANCE_NAME}_offsite_1
+    file: ./scripts/offsite.sh
 
 volumes:
   authentik-db:
   authentik-data:
+  authentik-backups:

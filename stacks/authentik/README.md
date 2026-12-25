@@ -45,23 +45,25 @@ password from the login page's recovery link and then enrols an authenticator.
 
 ## Backup and restore
 
-Users, flows, stages, groups, sessions and application settings are in the
-`authentik` database. Uploaded files are in the `/data` volume. A restore also needs
-the same `SECRET_KEY`.
+The `backup` service writes two files a day into the `authentik-backups` volume and
+keeps 14 days: `authentik-DATE.sql.gz` (users, flows, groups, app settings) and
+`authentik-DATE.data.tar.gz` (uploaded files). Its health check fails after 26 hours
+without a new dump. That volume is on the same disk as the database, so it covers a
+bad change, not a lost server. For that, turn on `offsite`.
+
+A restore also needs the same `SECRET_KEY`, which is in no backup. Keep it, and the
+`offsite` passphrase, somewhere other than this server.
+
+To restore, scale `server` and `worker` to 0. In the `backup` container:
 
 ```
-pg_dump -U authentik authentik > authentik.sql        # in the db container
+dropdb --if-exists --force authentik
+createdb -O authentik authentik
+gunzip -c /backups/authentik-DATE.sql.gz | psql -q -v ON_ERROR_STOP=1 -d authentik
 ```
 
-To restore, scale `server` and `worker` to 0, then in the `db` container:
-
-```
-dropdb -U authentik --force authentik
-createdb -U authentik -O authentik authentik
-psql -U authentik -d authentik -v ON_ERROR_STOP=1 < authentik.sql
-```
-
-and scale both back up.
+and scale both back up. To get files back from the bucket first, run
+`rclone copy sealed: /some/dir` with the same settings `offsite` uses.
 
 ## Removing
 
