@@ -50,7 +50,7 @@ configs:
     name: ${SPEAKER_PATCH_CONFIG_NAME:-nextcloud_speaker_patch_1}
     file: ./scripts/speaker-turns.patch
   stt_proxy_py:
-    name: ${STT_PROXY_CONFIG_NAME:-nextcloud_stt_proxy_2}
+    name: ${STT_PROXY_CONFIG_NAME:-nextcloud_stt_proxy_names5}
     file: ./scripts/stt-prompt-proxy.py
   share_recordings_php:
     name: ${SHARE_RECORDINGS_CONFIG_NAME:-nextcloud_share_recordings_3}
@@ -61,6 +61,12 @@ configs:
   recording_share_sh:
     name: ${RECORDING_SHARE_SH_CONFIG_NAME:-nextcloud_recording_share_sh_1}
     file: ./scripts/recording-share.sh
+  recorder_participant_py:
+    name: ${RECORDER_PARTICIPANT_CONFIG_NAME:-nextcloud_recorder_participant_4}
+    file: ./scripts/recorder/Participant.py
+  recorder_service_py:
+    name: ${RECORDER_SERVICE_CONFIG_NAME:-nextcloud_recorder_service_1}
+    file: ./scripts/recorder/Service.py
   init_full_sh:
     # Bump when init-full.sh changes; Swarm configs are immutable.
     name: ${INIT_FULL_CONFIG_NAME:-nextcloud_init_full_1}
@@ -245,6 +251,13 @@ services:
       RECORDING_SECRET: ${RECORDING_SECRET:?RECORDING_SECRET not set}
       AIO_LOG_LEVEL: ${TALK_LOG_LEVEL:-info}
       TZ: ${TZ:-America/New_York}
+    configs:
+      - source: recorder_participant_py
+        target: /usr/local/lib/python3.14/site-packages/nextcloud/talk/recording/Participant.py
+        mode: 0444
+      - source: recorder_service_py
+        target: /usr/local/lib/python3.14/site-packages/nextcloud/talk/recording/Service.py
+        mode: 0444
     networks:
       - traefik_net
       - nextcloud_internal

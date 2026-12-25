@@ -28,6 +28,7 @@ cost as a two-minute one.
 """
 import hmac
 import http.client
+import json
 import os
 import re
 import shutil
@@ -53,12 +54,168 @@ MAX_RESPONSE = int(os.environ.get("STT_MAX_RESPONSE", str(32 * 1024 * 1024)))
 # the 30 minutes that silently bounded the first version.
 UPSTREAM_TIMEOUT = int(os.environ.get("STT_UPSTREAM_TIMEOUT", "14400"))
 FFMPEG = os.environ.get("FFMPEG_BIN", "ffmpeg")
+FFPROBE = os.environ.get("FFPROBE_BIN", "ffprobe")
 FFMPEG_TIMEOUT = int(os.environ.get("STT_FFMPEG_TIMEOUT", "3600"))
 TMPDIR = os.environ.get("STT_TMPDIR", "/tmp")
 # Access key. When set, a request must carry "Authorization: Bearer <key>" or it
 # gets 401 before any of its body is read, so a keyless caller costs no processor
 # time once the proxy has a public name. Unset keeps the old open behaviour.
 API_KEY = os.environ.get("STT_API_KEY", "").strip()
+
+
+# ---- speaker names (card 113, ticket 66) ---------------------------------------
+# The recorder writes when each person's own microphone was active into the
+# recording as one tag, SPEAKING: {"v":1,"ev":[[seconds, "display name",
+# 1 starts / 0 stops], ...]}. Names come from that and from nothing else: each
+# word's time is matched to whose microphone was active then. For such a recording
+# the speech model is asked for word times and told not to guess at voices. The
+# words are the transcriber's own; only where a line breaks and whose name it
+# carries is decided here. A recording without the tag goes through untouched.
+#
+# A microphone is reported late, more when it stops than when it starts (the
+# browser waits for half a second of quiet, then another second, before "stopped").
+NAME_LEAD = float(os.environ.get("STT_NAME_LEAD", "1.0"))     # seconds a start is moved back
+NAME_TRIM = float(os.environ.get("STT_NAME_TRIM", "2.2"))     # seconds a stop is moved back
+NAME_PAUSE = float(os.environ.get("STT_NAME_PAUSE", "0.15"))  # a longer pause lets the name change
+# Talked over: when two microphones cover a stretch about equally (the second has
+# at least this share of the first), it stays with whoever was already talking.
+NAME_TIE = float(os.environ.get("STT_NAME_TIE", "0.75"))
+NAME_NEAR = float(os.environ.get("STT_NAME_NEAR", "2.0"))     # no microphone active: the nearest this close
+NAME_MAX_LEN = 60
+# What the proxy sets itself on a recording it will name.
+NAME_FIELDS = ("diarize", "timestamp_granularities", "timestamp_granularities[]")
+
+
+def _clean_name(name):
+    name = re.sub(r"[\x00-\x1f\x7f:\s]+", " ", str(name)).strip()
+    return name[:NAME_MAX_LEN].strip()
+
+
+def marks(events):
+    """The usable events of the tag as (seconds, name, 1|0), oldest first."""
+    out = []
+    for ev in events:
+        try:
+            seconds, name, flag = float(ev[0]), _clean_name(ev[1]), int(ev[2])
+        except (IndexError, KeyError, TypeError, ValueError):
+            continue
+        if name:
+            out.append((seconds, name, flag))
+    return sorted(out, key=lambda m: m[0])
+
+
+def speaking_intervals(events, end_of_audio):
+    """{name: [[start, end], ...]}: when each microphone was active, late reports allowed for."""
+    open_at, out = {}, {}
+    for seconds, name, flag in marks(events):
+        if flag and name not in open_at:
+            open_at[name] = seconds - NAME_LEAD
+        elif not flag and name in open_at:
+            start = open_at.pop(name)
+            out.setdefault(name, []).append([start, max(start + 0.1, seconds - NAME_TRIM)])
+    for name, start in open_at.items():
+        out.setdefault(name, []).append([start, end_of_audio])
+    return out
+
+
+def _overlap(a0, a1, intervals):
+    return sum(max(0.0, min(a1, b1) - max(a0, b0)) for b0, b1 in intervals)
+
+
+def _stretches(units):
+    """Indexes of units said in one go: cut at a pause and after the end of a sentence."""
+    stretch = [0]
+    for i in range(1, len(units)):
+        before = units[i - 1]
+        if (units[i]["start"] - before["end"] > NAME_PAUSE
+                or before["text"].rstrip().endswith((".", "?", "!"))):
+            yield stretch
+            stretch = []
+        stretch.append(i)
+    yield stretch
+
+
+def name_units(units, intervals):
+    """One name (or None) for each word, from the microphones alone."""
+    names, last = [None] * len(units), None
+    for stretch in _stretches(units):
+        a0 = units[stretch[0]]["start"]
+        a1 = max(units[stretch[-1]]["end"], a0 + 0.08)
+        cover = {name: _overlap(a0, a1, spans) for name, spans in intervals.items()}
+        most = max(cover.values())
+        if most > 0:
+            close = [name for name in cover if cover[name] >= NAME_TIE * most]
+            pick = last if last in close else max(close, key=cover.get)
+        else:
+            gap, who = min((max(b0 - a1, a0 - b1), name)
+                           for name, spans in intervals.items() for b0, b1 in spans)
+            pick = who if gap <= NAME_NEAR else None
+        for i in stretch:
+            names[i] = pick
+        last = pick or last
+    return names
+
+
+def _unit(item):
+    return {"start": float(item.get("start") or 0), "end": float(item.get("end") or 0),
+            "text": str(item.get("text") or "").strip()}
+
+
+def name_the_speakers(response, events):
+    """Rebuild the lines of a verbose_json transcription with a name on each.
+
+    Returns (response, names used). The words, joined, are what the lines said before.
+    """
+    segments = response.get("segments") if isinstance(response, dict) else None
+    if not isinstance(segments, list):
+        return response, []
+    lines = [_unit(sg) for sg in segments if isinstance(sg, dict)]
+    lines = [line for line in lines if line["text"]]
+    words = [_unit(w) for w in response.pop("words", None) or [] if isinstance(w, dict)]
+    said = " ".join(line["text"] for line in lines).split()
+    # Word times are used only when they spell out exactly what the lines say;
+    # otherwise each line is named whole.
+    units = words if [w["text"] for w in words] == said else lines
+    if not units:
+        return response, []
+    intervals = speaking_intervals(events, max(u["end"] for u in units))
+    if not intervals:
+        return response, []
+    built = []
+    for unit, name in zip(units, name_units(units, intervals)):
+        if built and built[-1].get("speaker") == name:
+            built[-1]["end"] = unit["end"]
+            built[-1]["text"] += " " + unit["text"]
+            continue
+        line = {"id": len(built), "start": unit["start"], "end": unit["end"], "text": unit["text"]}
+        if name:
+            line["speaker"] = name
+        built.append(line)
+    response["segments"] = built
+    log("  names from talking marks: %d %s, %d lines" %
+        (len(units), "words" if units is words else "whole lines", len(built)))
+    return response, sorted({line["speaker"] for line in built if "speaker" in line})
+
+
+def read_speaking_tag(path):
+    """The recorder's SPEAKING tag as a list of events, or [] when there is none."""
+    try:
+        r = subprocess.run([FFPROBE, "-v", "error", "-show_entries", "format_tags:stream_tags", "-of", "json", path],
+                           capture_output=True, timeout=120)
+        info = json.loads(r.stdout or b"{}")
+    except Exception:                                   # noqa: BLE001
+        return []
+    tags = dict(info.get("format", {}).get("tags", {}))
+    for st in info.get("streams", []):
+        tags.update(st.get("tags", {}))
+    for k, v in tags.items():
+        if k.upper() == "SPEAKING":
+            try:
+                data = json.loads(v)
+                return data.get("ev", []) if data.get("v") == 1 else []
+            except Exception:                           # noqa: BLE001
+                return []
+    return []
 
 
 def key_ok(header_value):
@@ -151,6 +308,7 @@ class Handler(BaseHTTPRequestHandler):
                   and "boundary=" in ctype)
 
         tmpdir = None
+        self._events = None      # one connection can carry many requests; never carry names across
         try:
             if is_stt and length > 0:
                 tmpdir = tempfile.mkdtemp(prefix="stt-", dir=TMPDIR)
@@ -180,6 +338,7 @@ class Handler(BaseHTTPRequestHandler):
             except Exception:                          # noqa: BLE001
                 pass
         finally:
+            self._events = None
             if tmpdir:
                 shutil.rmtree(tmpdir, ignore_errors=True)
 
@@ -217,10 +376,20 @@ class Handler(BaseHTTPRequestHandler):
         if not os.path.exists(media):
             raise IOError("no file part found in the upload")
         before = os.path.getsize(media)
+        self._events = read_speaking_tag(media)
+        log("  speaking tag: %d changes" % len(self._events))
         after = self._transcode(media, wav)
         log("  transcoded %d -> %d bytes (%.1f%% of original)"
             % (before, after, after * 100.0 / max(before, 1)))
         os.remove(media)
+
+        # A recording with talking marks is named from them: ask for word times, no voice guessing.
+        if (("response_format", b"verbose_json") in fields
+                and any(flag for _, _, flag in marks(self._events))):
+            fields = [f for f in fields if f[0] not in NAME_FIELDS]
+            fields += [("diarize", b"false"), ("timestamp_granularities[]", b"word")]
+        else:
+            self._events = None
 
         with open(out_path, "wb") as o:
             for name, val in fields:
@@ -265,6 +434,14 @@ class Handler(BaseHTTPRequestHandler):
             payload = resp.read(MAX_RESPONSE + 1)
             if len(payload) > MAX_RESPONSE:
                 raise IOError("upstream response exceeded %d bytes" % MAX_RESPONSE)
+            events = getattr(self, "_events", None)
+            if events and resp.status == 200:
+                try:
+                    doc, names = name_the_speakers(json.loads(payload), events)
+                    payload = json.dumps(doc, ensure_ascii=False).encode("utf-8")
+                    log("  speaker names: %d people (%s)" % (len(names), ", ".join(names)[:200]))
+                except Exception as exc:                # noqa: BLE001
+                    log("  speaker names skipped: %s" % exc)
         finally:
             try:
                 conn.close()
