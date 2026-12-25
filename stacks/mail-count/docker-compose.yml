@@ -19,9 +19,7 @@ networks:
   nextcloud:
     external: true
     name: ${NEXTCLOUD_NETWORK:?NEXTCLOUD_NETWORK not set}
-  bigcapital:
-    external: true
-    name: ${BIGCAPITAL_NETWORK:?BIGCAPITAL_NETWORK not set}
+  # Bigcapital's network is left off until the owner of that stack says ok.
   website:
     external: true
     name: ${WEBSITE_NETWORK:?WEBSITE_NETWORK not set}
@@ -67,8 +65,6 @@ services:
       authentik:
         aliases: [mail-count]
       nextcloud:
-        aliases: [mail-count]
-      bigcapital:
         aliases: [mail-count]
       website:
         aliases: [mail-count]
