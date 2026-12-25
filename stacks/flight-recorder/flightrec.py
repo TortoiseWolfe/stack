@@ -39,7 +39,8 @@ LABEL = re.compile(r"(?i)(?:" + SECRET_WORDS + r")[\w.-]{0,64}"
                    r"(?:(?:\\{0,8}[\"'])?\s*(?:=>|[:=])\s*|\s+is\s+)")
 OPENING = re.compile(r"(\\{0,8})([\"'])")
 CLOSING = {q: re.compile(r"(?:\\[\s\S]|[^" + q + r"\\]){0,4000}" + q) for q in "\"'"}
-PLAIN = re.compile(r"[^\s,;&}\]]{0,4000}")
+# An unquoted value runs to the next space: a comma or "&" may be part of the password.
+PLAIN = re.compile(r"\S{0,4000}")
 
 
 def value_end(text, start):
@@ -58,7 +59,8 @@ def value_end(text, start):
             close = CLOSING[quote].match(text, opening.end())
         if close:
             after = text[close.end():close.end() + 1]
-            if not (after.isalnum() or after == "_"):
+            # Anything else after the quote (another quote, "!", a letter) may still be the password.
+            if not after or after.isspace() or after in ",;&}])":
                 return close.end()
             start = close.end()  # not a clean close: hide the rest of that line too
     end = text.find("\n", start)

@@ -93,6 +93,12 @@ class Scrub(unittest.TestCase):
             shown = [v for v in values if v in flightrec.scrub(line)]
             self.assertEqual(shown, [], repr(line))
 
+    def test_a_quote_inside_a_value_does_not_end_it(self):
+        for line in ("password='it''s hiddenFAKE'", "password='it'\"'\"'s hiddenFAKE'", "password='ab'!hiddenFAKE'",
+                     'password="ab""hiddenFAKE"', "password='ab'.hiddenFAKE'",
+                     "password=ab,hiddenFAKE", "password=ab;hiddenFAKE", "password=ab&hiddenFAKE"):
+            self.assertNotIn("hiddenFAKE", flightrec.scrub(line), line)
+
     def test_a_value_over_two_lines_that_never_closes_is_a_known_miss(self):
         self.assertIn("cutFAKE", flightrec.scrub('password="first\ncutFAKE'))
 
