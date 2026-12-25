@@ -54,9 +54,11 @@ bad change, not a lost server. For that, turn on `offsite`.
 A restore also needs the same `SECRET_KEY`, which is in no backup. Keep it, and the
 `offsite` passphrase, somewhere other than this server.
 
-To restore, scale `server` and `worker` to 0. In the `backup` container:
+To restore, scale `server` and `worker` to 0. In the `backup` container, keep what is
+there now (if the database still opens) under another name, then load the day you want:
 
 ```
+pg_dump -Z 6 -f /backups/before-restore.sql.gz
 dropdb --if-exists --force authentik
 createdb -O authentik authentik
 gunzip -c /backups/authentik-DATE.sql.gz | psql -q -v ON_ERROR_STOP=1 -d authentik

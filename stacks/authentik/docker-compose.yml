@@ -200,7 +200,7 @@ configs:
     name: ${INSTANCE_NAME}_mfa_gate_2
     file: ./blueprints/mfa-gate.yaml
   authentik_backup:
-    name: ${INSTANCE_NAME}_backup_1
+    name: ${INSTANCE_NAME}_backup_2
     file: ./scripts/backup.sh
   authentik_offsite:
     name: ${INSTANCE_NAME}_offsite_1

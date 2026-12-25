@@ -19,6 +19,16 @@ take() {
     find "$dir" -name 'authentik-*' -mtime "+$keep" -delete
 }
 
+report() {
+  echo "backup ok: $(ls "$dir" | grep -c 'sql.gz$') kept, today $(stat -c %s "$dir/authentik-$(date +%F).sql.gz") bytes"
+}
+
+# "backup.sh now" takes one at once, over today's file, and exits.
+if [ "${1:-}" = now ]; then
+  take && report
+  exit
+fi
+
 while :; do
   today="$dir/authentik-$(date +%F).sql.gz"
   if [ ! -s "$today" ]; then
@@ -26,7 +36,7 @@ while :; do
     none=$([ -z "$(find "$dir" -name 'authentik-*.sql.gz')" ] && echo yes)
     if [ -n "$due$none" ]; then
       if take; then
-        echo "backup ok: $(ls "$dir" | grep -c 'sql.gz$') kept, today $(stat -c %s "$today") bytes"
+        report
         if [ -n "${BACKUP_PING_URL:-}" ]; then
           wget -q -T 20 -O /dev/null "$BACKUP_PING_URL" || echo "backup ping FAILED"
         fi
