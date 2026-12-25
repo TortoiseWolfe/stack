@@ -1,6 +1,7 @@
 """python3 -m unittest, run in a container: the scrubber, the size and day limits, the alerts, the pull API."""
 import json
 import os
+import random
 import tempfile
 import time
 import unittest
@@ -65,9 +66,39 @@ class Scrub(unittest.TestCase):
                     line = f"secret={quote}abc{between}user password={quote}{value}{quote}"
                     self.assertNotIn("hunter2", flightrec.scrub(line), line)
 
+    def test_no_quoting_trick_shows_a_labelled_secret(self):
+        cases = [
+            'secret="a\nhiddenFAKE"after',
+            "secret='a\nit's hiddenFAKE'",
+            "secret='abc\nuser password='!my hiddenFAKE phrase'",
+            "secret='abc\nuser password=',hiddenFAKE'",
+            'secret="abc\nuser password="!hiddenFAKE\nnext line',
+        ]
+        for line in cases:
+            self.assertNotIn("hiddenFAKE", flightrec.scrub(line), line)
+
+    def test_random_mixes_of_quotes_never_show_a_labelled_secret(self):
+        pick = random.Random(20261224).choice
+        for _ in range(4000):
+            line, values = "", []
+            for n in range(pick((1, 2, 3, 4))):
+                value = f"zzFAKE{n}zz"
+                quote = pick(("'", '"', ""))
+                lead = pick(("", "!", ",", "my ", " ", "a\n")) if quote else ""
+                line += pick(("", " ", "\n", "'", '"', "abc ", "x=", ")", "it's ", "; "))
+                line += pick(("password", "secret", "api_key", "token")) + pick(("=", ": ", " => ", " is ", "  =  "))
+                # A value that runs onto a second line is always closed: see the known miss below.
+                line += quote + lead + value + (quote if "\n" in lead else pick((quote, "")))
+                values.append(value)
+            shown = [v for v in values if v in flightrec.scrub(line)]
+            self.assertEqual(shown, [], repr(line))
+
+    def test_a_value_over_two_lines_that_never_closes_is_a_known_miss(self):
+        self.assertIn("cutFAKE", flightrec.scrub('password="first\ncutFAKE'))
+
     def test_a_very_long_line_does_not_stall(self):
         for piece in ("a", "a.", "a/", "A1/", "eyJ-", "password", "password ", "a://a:", "x@", "\\\"",
-                      "password" + " " * 500, "password" * 8 + " " * 4000, "password=\"", "secret='x"):
+                      "password" + " " * 500, "password" * 8 + " " * 4000, "password=\"", "secret='x", "password=", "token='\\"):
             line = (piece * 65536)[:65536]
             start = time.monotonic()
             flightrec.scrub(line)

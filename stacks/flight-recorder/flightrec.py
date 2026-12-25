@@ -34,23 +34,62 @@ ATTRS = {"name": "name", "image": "image", "exitCode": "exit", "signal": "signal
 
 SECRET_WORDS = (r"pass(?:word|wd|phrase)?|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|"
                 r"client[_-]?key|authorization|credentials?|cookie|session[_-]?id|salt")
-LABEL = (r"(?i)((?:" + SECRET_WORDS + r")[\w.-]{0,64})"
-         r"((?:\\{0,8}[\"'])?\s*(?:=>|[:=])\s*|\s+is\s+)")
+# A name that sounds secret, then = : => or "is". The value after it is read by value_end.
+LABEL = re.compile(r"(?i)(?:" + SECRET_WORDS + r")[\w.-]{0,64}"
+                   r"(?:(?:\\{0,8}[\"'])?\s*(?:=>|[:=])\s*|\s+is\s+)")
+OPENING = re.compile(r"(\\{0,8})([\"'])")
+CLOSING = {q: re.compile(r"(?:\\[\s\S]|[^" + q + r"\\]){0,4000}" + q) for q in "\"'"}
+PLAIN = re.compile(r"[^\s,;&}\]]{0,4000}")
+
+
+def value_end(text, start):
+    """Where the value that begins at start stops. In doubt, the end of the line."""
+    opening = OPENING.match(text, start)
+    if not opening:
+        end = PLAIN.match(text, start).end()
+        if end - start < 4000:
+            return end
+    else:
+        slashes, quote = opening.groups()
+        if slashes:  # inside escaped JSON: it closes with the same number of backslashes
+            close = re.compile(r"(?<!\\)" + re.escape(slashes + quote)).search(text, opening.end(),
+                                                                                opening.end() + 400)
+        else:
+            close = CLOSING[quote].match(text, opening.end())
+        if close:
+            after = text[close.end():close.end() + 1]
+            if not (after.isalnum() or after == "_"):
+                return close.end()
+            start = close.end()  # not a clean close: hide the rest of that line too
+    end = text.find("\n", start)
+    return len(text) if end < 0 else end
+
+
+def hide_labelled(text):
+    """Every label is judged by itself on the untouched text, and all their values are hidden together."""
+    spans = []
+    for label in LABEL.finditer(text):
+        start = label.end()
+        end = value_end(text, start)
+        if end <= start:
+            continue
+        if spans and start <= spans[-1][1]:
+            spans[-1][1] = max(spans[-1][1], end)
+        else:
+            spans.append([start, end])
+    out, at = [], 0
+    for start, end in spans:
+        out += [text[at:start], "<redacted>"]
+        at = end
+    return "".join(out) + text[at:]
+
+
 # Every repeat is bounded or starts at one place per run, so a very long line cannot stall the recorder.
 SCRUB = [
     (re.compile(r"-----BEGIN [A-Z ]{0,40}PRIVATE KEY-----.*?(-----END [A-Z ]{0,40}PRIVATE KEY-----|\Z)", re.S),
      "<private-key>"),
     (re.compile(r"(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{6,}"), r"\1 <redacted>"),
-    # name, then = : => or "is", then a value. First every value that is complete on its own line, so an
-    # open quote further up cannot pair with its quote and leave it showing.
-    (re.compile(LABEL + r"((\\{1,8})\"[^\n]{0,400}?(?<!\\)\4\""
-                r"|\"(?:\\.|[^\"\\\n]){0,4000}\"(?!\w)"
-                r"|'(?:\\.|[^'\\\n]){0,4000}'(?!\w))"), r"\1\2<redacted>"),
-    # Then quoted over several lines, quoted and never closed (hide the rest of the line), or plain.
-    (re.compile(LABEL + r"(\"(?:\\[\s\S]|[^\"\\]){0,4000}\"(?!\w)"
-                r"|'(?:\\[\s\S]|[^'\\]){0,4000}'(?!\w)"
-                r"|\\{0,8}[\"'][^\n]*"
-                r"|[^\s,;&}\]]+)"), r"\1\2<redacted>"),
+    (LABEL, None),  # labelled values: see hide_labelled
     (re.compile(r"(?i)(--?(?:" + SECRET_WORDS + r")[= ])\S+"), r"\1<redacted>"),
     (re.compile(r"(\b[a-z][a-z0-9+.-]{0,32}://)[^/\s:@]*:[^/\s@]+@"), r"\1<redacted>@"),
     (re.compile(r"\beyJ[A-Za-z0-9_-]{8,2000}\.[A-Za-z0-9_-]{4,4000}\.[A-Za-z0-9_-]*"), "<jwt>"),
@@ -70,7 +109,7 @@ SCRUB = [
 
 def scrub(text):
     for pattern, repl in SCRUB:
-        text = pattern.sub(repl, text)
+        text = hide_labelled(text) if pattern is LABEL else pattern.sub(repl, text)
     return text
 
 
