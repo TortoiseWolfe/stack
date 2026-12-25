@@ -1,0 +1,374 @@
+# Call recording and transcription, plus health checks and restart limits, for a site that
+# wants them. Deploy as a second file on top of docker-compose.yml; without it nothing here
+# runs. LocalAI is stacks/chattanooga-localai, on internal_network.
+x-deploy-defaults: &deploy-defaults
+  replicas: 1
+  update_config:
+    order: stop-first
+    parallelism: 1
+    delay: 5s
+    failure_action: rollback
+    monitor: 60s
+  restart_policy:
+    condition: any
+    delay: 10s
+    max_attempts: 10
+    window: 120s
+  placement:
+    constraints:
+      - ${PLACEMENT_CONSTRAINT:-node.role == manager}
+
+x-deploy-stateless: &deploy-stateless
+  replicas: 1
+  update_config:
+    order: start-first
+    parallelism: 1
+    delay: 5s
+    failure_action: rollback
+    monitor: 60s
+  restart_policy:
+    condition: any
+    delay: 10s
+    max_attempts: 10
+    window: 120s
+  placement:
+    constraints:
+      - ${PLACEMENT_CONSTRAINT:-node.role == manager}
+
+x-restart: &restart
+  condition: any
+  delay: 10s
+  max_attempts: 10
+  window: 120s
+
+networks:
+  internal_network:
+    external: true
+
+configs:
+  speaker_turns_patch:
+    name: ${SPEAKER_PATCH_CONFIG_NAME:-nextcloud_speaker_patch_1}
+    file: ./scripts/speaker-turns.patch
+  stt_proxy_py:
+    name: ${STT_PROXY_CONFIG_NAME:-nextcloud_stt_proxy_2}
+    file: ./scripts/stt-prompt-proxy.py
+  share_recordings_php:
+    name: ${SHARE_RECORDINGS_CONFIG_NAME:-nextcloud_share_recordings_3}
+    file: ./scripts/share-recordings.php
+  taskworker_sh:
+    name: ${TASKWORKER_CONFIG_NAME:-nextcloud_taskworker_1}
+    file: ./scripts/taskworker.sh
+  recording_share_sh:
+    name: ${RECORDING_SHARE_SH_CONFIG_NAME:-nextcloud_recording_share_sh_1}
+    file: ./scripts/recording-share.sh
+  init_full_sh:
+    # Bump when init-full.sh changes; Swarm configs are immutable.
+    name: ${INIT_FULL_CONFIG_NAME:-nextcloud_init_full_1}
+    file: ./scripts/init-full.sh
+
+volumes:
+  localai_backends:
+  stt_scratch:
+  stt_whisper2_data:
+  localai_models:
+
+services:
+  db:
+    deploy:
+      restart_policy: *restart
+
+  redis:
+    deploy:
+      restart_policy: *restart
+
+  app:
+    entrypoint:
+      - /bin/sh
+      - -c
+      - cp /usr/local/etc/php/php.ini-production /usr/local/etc/php/php.ini && exec /entrypoint.sh apache2-foreground
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS -o /dev/null http://127.0.0.1/status.php"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 300s
+    deploy:
+      restart_policy: *restart
+      resources:
+        reservations:
+          memory: ${MEM_RESERVE_APP:-512M}
+
+  cron:
+    healthcheck:
+      test: ["CMD-SHELL", "grep -qa crond /proc/1/cmdline"]
+      interval: 60s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    deploy:
+      restart_policy: *restart
+
+  init:
+    entrypoint: ["/bin/sh", "-c", "/bin/sh /init.sh && /bin/sh /init-full.sh"]
+    configs:
+      - source: init_full_sh
+        target: /init-full.sh
+        mode: 0555
+      - source: speaker_turns_patch
+        target: /speaker-turns.patch
+        mode: 0444
+    environment:
+      RECORDING_ENABLED: ${RECORDING_ENABLED:-true}
+      RECORDING_SECRET: ${RECORDING_SECRET:-}
+      RECORDING_URL: ${RECORDING_URL:-http://talk-recording:1234}
+      STT_SECRET: ${STT_WHISPER2_SECRET:-}
+      STT_HOST: ${STT_WHISPER2_HOST:-stt-whisper2}
+      STT_PORT: ${STT_WHISPER2_PORT:-9030}
+      STT_VERSION: ${STT_WHISPER2_VERSION:-2.5.0}
+      LOCALAI_ENABLED: ${LOCALAI_ENABLED:-true}
+      LOCALAI_URL: ${LOCALAI_URL:-http://localai:8080/v1}
+      LOCALAI_STT_MODEL: ${LOCALAI_STT_MODEL:-whisper-base-en-q5_1}
+      LOCALAI_API_KEY: ${LOCALAI_API_KEY:-}
+
+  collabora:
+    healthcheck:
+      test: ["CMD", "/usr/bin/coolwsd", "--probe", "--use-env-vars"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 120s
+    deploy:
+      restart_policy: *restart
+      resources:
+        reservations:
+          memory: ${MEM_RESERVE_COLLABORA:-256M}
+        limits:
+          memory: ${MEM_LIMIT_COLLABORA:-2560M}
+
+  whiteboard:
+    healthcheck:
+      test: ["CMD-SHELL", "nc -z 127.0.0.1 3002 || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    deploy:
+      restart_policy: *restart
+
+  talk:
+    image: ${TALK_IMAGE:-nextcloud/aio-talk}:${TALK_VERSION:-20261119_161514@sha256:ed96877f3399123a56efa16f32973f22252d901460f3525c90dbf390c2cd8b3e}
+    healthcheck:
+      test: ["CMD", "/healthcheck.sh"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+    deploy:
+      restart_policy: *restart
+
+  # Runs transcription jobs as they arrive instead of waiting for cron.
+  taskworker:
+    image: nextcloud:${NEXTCLOUD_VERSION:?NEXTCLOUD_VERSION not set}
+    entrypoint: ["/bin/sh", "/config/taskworker.sh"]
+    user: www-data
+    working_dir: /var/www/html
+    volumes:
+      - nextcloud_html:/var/www/html
+    configs:
+      - source: taskworker_sh
+        target: /config/taskworker.sh
+        mode: 0444
+    environment:
+      TZ: ${TZ:-America/New_York}
+      TASKWORKER_TIMEOUT: ${TASKWORKER_TIMEOUT:-300}
+      PHP_MEMORY_LIMIT: ${PHP_MEMORY_LIMIT:-1G}
+    networks:
+      - nextcloud_internal
+    depends_on:
+      - app
+    healthcheck:
+      test: ["CMD-SHELL", "grep -qa -e taskworker.sh -e taskprocessing /proc/1/cmdline"]
+      interval: 60s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+    deploy:
+      <<: *deploy-defaults
+      resources:
+        limits:
+          memory: ${MEM_LIMIT_TASKWORKER:-1G}
+
+  # Shares finished recordings and transcripts to the room they were made in.
+  recording-share:
+    image: nextcloud:${NEXTCLOUD_VERSION:?NEXTCLOUD_VERSION not set}
+    entrypoint: ["/bin/sh", "/config/recording-share.sh"]
+    user: www-data
+    working_dir: /var/www/html
+    volumes:
+      - nextcloud_html:/var/www/html
+    configs:
+      - source: share_recordings_php
+        target: /config/share-recordings.php
+        mode: 0444
+      - source: recording_share_sh
+        target: /config/recording-share.sh
+        mode: 0444
+    environment:
+      TZ: ${TZ:-America/New_York}
+      RECORDING_AUTOSHARE: ${RECORDING_AUTOSHARE:-1}
+      RECORDING_SHARE_INTERVAL: ${RECORDING_SHARE_INTERVAL:-120}
+      STT_SHARE_MIN_AGE: ${STT_SHARE_MIN_AGE:-120}
+    networks:
+      - nextcloud_internal
+    depends_on:
+      - app
+    healthcheck:
+      test: ["CMD-SHELL", "grep -qa recording-share /proc/1/cmdline"]
+      interval: 60s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+    deploy:
+      <<: *deploy-defaults
+      resources:
+        limits:
+          memory: ${MEM_LIMIT_RECORDING_SHARE:-256M}
+
+  # Joins a call with a headless browser to record it. No public route; the limits matter.
+  talk-recording:
+    image: ${TALK_RECORDING_IMAGE:-nextcloud/aio-talk-recording}:${TALK_RECORDING_VERSION:?TALK_RECORDING_VERSION not set}
+    environment:
+      NC_DOMAIN: ${DOMAIN:?DOMAIN not set}
+      HPB_DOMAIN: ${TALK_HOST:?TALK_HOST not set}
+      HPB_PATH: ${TALK_RECORDING_HPB_PATH:-}
+      INTERNAL_SECRET: ${TALK_INTERNAL_SECRET:?TALK_INTERNAL_SECRET not set}
+      RECORDING_SECRET: ${RECORDING_SECRET:?RECORDING_SECRET not set}
+      AIO_LOG_LEVEL: ${TALK_LOG_LEVEL:-info}
+      TZ: ${TZ:-America/New_York}
+    networks:
+      - traefik_net
+      - nextcloud_internal
+    healthcheck:
+      test: ["CMD-SHELL", "/healthcheck.sh"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+    deploy:
+      <<: *deploy-defaults
+      resources:
+        reservations:
+          memory: ${MEM_RESERVE_TALK_RECORDING:-256M}
+        limits:
+          cpus: "${CPU_LIMIT_TALK_RECORDING:-2.0}"
+          memory: ${MEM_LIMIT_TALK_RECORDING:-2G}
+
+  # Off by default.
+  stt-whisper2:
+    image: ${STT_WHISPER2_IMAGE:-ghcr.io/nextcloud/stt_whisper2}:${STT_WHISPER2_VERSION:-2.5.0}
+    environment:
+      APP_ID: stt_whisper2
+      APP_DISPLAY_NAME: Local Whisper Speech To Text
+      APP_VERSION: ${STT_WHISPER2_VERSION:-2.5.0}
+      APP_HOST: 0.0.0.0
+      APP_PORT: ${STT_WHISPER2_PORT:-9030}
+      APP_SECRET: ${STT_WHISPER2_SECRET:-}
+      APP_PERSISTENT_STORAGE: /nc_app_stt_whisper2_data
+      NEXTCLOUD_URL: https://${DOMAIN}
+      COMPUTE_DEVICE: CPU
+      TZ: ${TZ:-America/New_York}
+    volumes:
+      - stt_whisper2_data:/nc_app_stt_whisper2_data
+    networks:
+      - nextcloud_internal
+    deploy:
+      <<: *deploy-stateless
+      replicas: ${STT_WHISPER2_REPLICAS:-0}
+      resources:
+        limits:
+          cpus: "${CPU_LIMIT_STT:-2.0}"
+          memory: ${MEM_LIMIT_STT:-5G}
+
+  # Off by default: the running copy is stacks/chattanooga-localai.
+  localai:
+    image: ${LOCALAI_IMAGE:-localai/localai}:${LOCALAI_VERSION:?LOCALAI_VERSION not set}
+    environment:
+      LOCALAI_THREADS: ${LOCALAI_THREADS:-2}
+      LOCALAI_CONTEXT_SIZE: ${LOCALAI_CONTEXT_SIZE:-512}
+      LOCALAI_UPLOAD_LIMIT: ${LOCALAI_UPLOAD_LIMIT:-512}
+      LOCALAI_MODELS_PATH: /models
+      LOCALAI_LOG_LEVEL: ${LOCALAI_LOG_LEVEL:-info}
+      LOCALAI_WATCHDOG_IDLE: "true"
+      LOCALAI_WATCHDOG_IDLE_TIMEOUT: ${LOCALAI_WATCHDOG_IDLE_TIMEOUT:-5m}
+      LOCALAI_SINGLE_ACTIVE_BACKEND: "true"
+      GOMEMLIMIT: 1GiB
+      MALLOC_ARENA_MAX: "2"
+      MALLOC_TRIM_THRESHOLD_: "131072"
+      PARAKEET_ATT_CONTEXT: "128"
+      PARAKEET_SUBSAMPLING_TILE: "1024"
+      TZ: ${TZ:-America/New_York}
+    entrypoint:
+      - /bin/sh
+      - -c
+      - if [ ! -d /backends/whisper ]; then
+          echo "[localai] installing whisper backend";
+          /local-ai backends install whisper || echo "[localai] whisper backend install FAILED";
+        fi;
+        exec /entrypoint.sh
+    volumes:
+      - localai_models:/models
+      - localai_backends:/backends
+    networks:
+      - nextcloud_internal
+    healthcheck:
+      test: ["CMD-SHELL", "/healthcheck.sh"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 600s
+    deploy:
+      <<: *deploy-defaults
+      replicas: ${LOCALAI_REPLICAS:-0}
+      resources:
+        reservations:
+          memory: ${MEM_RESERVE_LOCALAI:-1G}
+        limits:
+          cpus: "${CPU_LIMIT_LOCALAI:-2.0}"
+          memory: ${MEM_LIMIT_LOCALAI:-2560M}
+
+  # Adds the names prompt and speaker turns in front of the speech model.
+  stt-proxy:
+    image: ${STT_PROXY_IMAGE:-python}:${STT_PROXY_PYTHON_VERSION:-3.13-alpine@sha256:2d9aefe2fef018a7eb2c13064c89c71929800fd2e5dccdbf52ea5da5bb8d929a}
+    command:
+      - /bin/sh
+      - -c
+      - apk add --no-cache ffmpeg >/dev/null 2>&1 || echo "[stt-proxy] ffmpeg install FAILED";
+        exec python3 /proxy.py
+    volumes:
+      - stt_scratch:/scratch
+    configs:
+      - source: stt_proxy_py
+        target: /proxy.py
+        mode: 0555
+    environment:
+      UPSTREAM: ${LOCALAI_INTERNAL_URL:-http://localai:8080}
+      LISTEN_PORT: "9040"
+      STT_API_KEY: ${LOCALAI_API_KEY:-}
+      STT_PROMPT: ${STT_PROMPT:-Chattanooga Digital, a cooperative in Chattanooga, Tennessee. Eduity. Nextcloud. Talk. CiviCRM. Hubzilla. Collabora.}
+      STT_TMPDIR: /scratch
+      TZ: ${TZ:-America/New_York}
+    networks:
+      - nextcloud_internal
+      - internal_network
+    healthcheck:
+      test: ["CMD-SHELL", "command -v ffmpeg >/dev/null && python3 -c \"import socket; socket.create_connection(('127.0.0.1', 9040), 3)\""]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 90s
+    deploy:
+      <<: *deploy-stateless
+      resources:
+        limits:
+          cpus: "${CPU_LIMIT_STT_PROXY:-2}"
+          memory: ${MEM_LIMIT_STT_PROXY:-256M}

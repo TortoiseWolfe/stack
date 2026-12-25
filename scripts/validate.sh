@@ -13,7 +13,7 @@ else
 fi
 
 required_vars() {
-  grep -ohE '\$\{[A-Za-z_][A-Za-z0-9_]*:\?' "$1" \
+  grep -ohE '\$\{[A-Za-z_][A-Za-z0-9_]*:\?' "$@" \
     | sed -E 's/^\$\{([A-Za-z_][A-Za-z0-9_]*):\?$/\1/' \
     | sort -u
 }
@@ -59,6 +59,24 @@ for stack in "${targets[@]}"; do
     status=1
     continue
   fi
+
+  # A docker-compose.<name>.yml is deployed on top of docker-compose.yml, so
+  # it is checked together with it.
+  for extra in "stacks/$stack"/docker-compose.*.yml; do
+    [ -f "$extra" ] || continue
+    placeholders=$(mktemp)
+    required_vars "$compose" "$extra" | sed 's/$/=validate/' > "$placeholders"
+    errors=$(docker compose -f "$compose" -f "$extra" --env-file "$placeholders" config --quiet 2>&1)
+    rm -f "$placeholders"
+    undocumented=$(required_vars "$extra" | while read -r var; do
+      grep -qE "^#? *$var=" "$example" || echo "$var"
+    done)
+    if [ -n "$errors$undocumented" ]; then
+      echo "FAIL $stack with $(basename "$extra"): $errors $(echo "$undocumented" | tr '\n' ' ')"
+      status=1
+      continue 2
+    fi
+  done
 
   echo "ok   $stack"
 done

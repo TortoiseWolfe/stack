@@ -85,3 +85,13 @@ and digits only, `init` refuses anything else), `init` sets the relay with
 signaling host, and the turn stack's `PEER_WHITELIST` has to cover the new Talk.
 
 Same Nextcloud major only.
+
+## Recording and transcription
+
+`docker-compose.full.yml` is a second compose file, deployed on top of `docker-compose.yml`
+(in Portainer, under additional paths). It adds Talk recording, transcription, the job worker,
+health checks and restart limits. A site that deploys only `docker-compose.yml` gets none of it.
+
+It needs `internal_network`, the `chattanooga-localai` stack and the settings listed at the end
+of `.env.example`.
+

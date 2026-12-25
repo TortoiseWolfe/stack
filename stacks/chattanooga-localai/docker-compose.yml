@@ -1,0 +1,84 @@
+x-deploy-defaults: &deploy-defaults
+  replicas: 1
+  update_config:
+    order: stop-first
+    parallelism: 1
+    delay: 5s
+    failure_action: rollback
+    monitor: 60s
+  restart_policy:
+    condition: any
+    delay: 10s
+    max_attempts: 10
+    window: 120s
+  placement:
+    constraints:
+      - ${PLACEMENT_CONSTRAINT:-node.role == manager}
+
+networks:
+  internal_network:
+    external: true
+    name: ${INTERNAL_NETWORK:-internal_network}
+  # internal_network is an internal overlay on production (no route out), so LocalAI
+  # gets its own overlay for the backend and model downloads. Nothing else joins it.
+  egress:
+    driver: overlay
+
+volumes:
+  localai_models:
+  localai_backends:
+
+configs:
+  setup_sh:
+    # Bump when setup.sh changes; Swarm configs are immutable.
+    name: ${SETUP_CONFIG_NAME:-localai_setup_2}
+    file: ./scripts/setup.sh
+
+services:
+  localai:
+    image: localai/localai:${LOCALAI_VERSION:?LOCALAI_VERSION not set}
+    entrypoint: ["/bin/sh", "/setup.sh"]
+    configs:
+      - source: setup_sh
+        target: /setup.sh
+        mode: 0555
+    volumes:
+      - localai_models:/models
+      - localai_backends:/backends
+    environment:
+      LOCALAI_API_KEY: ${LOCALAI_API_KEY:?LOCALAI_API_KEY not set}
+      LOCALAI_MODELS_PATH: /models
+      LOCALAI_THREADS: ${LOCALAI_THREADS:-2}
+      LOCALAI_CONTEXT_SIZE: "512"
+      LOCALAI_UPLOAD_LIMIT: ${LOCALAI_UPLOAD_LIMIT:-512}
+      LOCALAI_LOG_LEVEL: ${LOCALAI_LOG_LEVEL:-info}
+      LOCALAI_WATCHDOG_IDLE: "true"
+      LOCALAI_WATCHDOG_IDLE_TIMEOUT: ${LOCALAI_WATCHDOG_IDLE_TIMEOUT:-5m}
+      LOCALAI_SINGLE_ACTIVE_BACKEND: "true"
+      GOMEMLIMIT: 1GiB
+      MALLOC_ARENA_MAX: "2"
+      MALLOC_TRIM_THRESHOLD_: "131072"
+      PARAKEET_ATT_CONTEXT: "128"
+      PARAKEET_SUBSAMPLING_TILE: "1024"
+      PARAKEET_BACKEND_URI: ${PARAKEET_BACKEND_URI:-oci://ghcr.io/tortoisewolfe/parakeet-lowmem@sha256:8adc6a6553ac9f58ee63e51626e1802ade628ac1b6384ef7fbaa93da90f8928d}
+      TZ: ${TZ:-America/New_York}
+    networks:
+      egress:
+      internal_network:
+        aliases:
+          - ${INSTANCE_NAME:?INSTANCE_NAME not set}-localai
+    # The image ships this check. The first start downloads the speech model, so start_period is long.
+    healthcheck:
+      test: ["CMD-SHELL", "/healthcheck.sh"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 1800s
+    deploy:
+      <<: *deploy-defaults
+      resources:
+        reservations:
+          memory: ${MEM_RESERVE_LOCALAI:-1G}
+        limits:
+          cpus: "${CPU_LIMIT_LOCALAI:-2.0}"
+          memory: ${MEM_LIMIT_LOCALAI:-2560M}
