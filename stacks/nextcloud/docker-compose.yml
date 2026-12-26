@@ -106,6 +106,11 @@ services:
 
   app:
     image: nextcloud:${NEXTCLOUD_VERSION:?NEXTCLOUD_VERSION not set}
+    # The image ships no php.ini, so PHP runs on development defaults.
+    entrypoint:
+      - /bin/sh
+      - -c
+      - cp /usr/local/etc/php/php.ini-production /usr/local/etc/php/php.ini && exec /entrypoint.sh apache2-foreground
     environment:
       POSTGRES_HOST: db
       POSTGRES_DB: ${DB_NAME:-nextcloud}
@@ -147,6 +152,14 @@ services:
     depends_on:
       - db
       - redis
+    # status.php answers 200 in maintenance mode too: this proves Apache and PHP are up, not that
+    # an install or upgrade has finished, which is why start_period is long.
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS -o /dev/null http://127.0.0.1/status.php"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 300s
     deploy:
       <<: *deploy-defaults
       resources:
@@ -181,6 +194,13 @@ services:
       - nextcloud_internal
     depends_on:
       - app
+    # crond is PID 1 here, so this proves the scheduler process is the one running, not that jobs ran.
+    healthcheck:
+      test: ["CMD-SHELL", "grep -qa crond /proc/1/cmdline"]
+      interval: 60s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
     deploy:
       <<: *deploy-defaults
       resources:
@@ -255,6 +275,13 @@ services:
     networks:
       - traefik_net
       - nextcloud_internal
+    # Same probe the image ships, stated here so it is visible in the stack.
+    healthcheck:
+      test: ["CMD", "/usr/bin/coolwsd", "--probe", "--use-env-vars"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 120s
     deploy:
       <<: *deploy-stateless
       resources:
@@ -283,6 +310,12 @@ services:
     networks:
       - traefik_net
       - nextcloud_internal
+    healthcheck:
+      test: ["CMD-SHELL", "nc -z 127.0.0.1 3002 || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
     deploy:
       <<: *deploy-stateless
       resources:
@@ -302,7 +335,7 @@ services:
 
   # Signaling and HPB only; relaying is the turn stack's job.
   talk:
-    image: ${TALK_IMAGE:-strangewill/aio-talk-standalone}:${TALK_VERSION:-20260428}
+    image: ${TALK_IMAGE:-nextcloud/aio-talk}:${TALK_VERSION:-20261119_161514@sha256:ed96877f3399123a56efa16f32973f22252d901460f3525c90dbf390c2cd8b3e}
     environment:
       NC_DOMAIN: ${DOMAIN:?DOMAIN not set}
       TALK_HOST: ${TALK_HOST:?TALK_HOST not set}
@@ -318,6 +351,12 @@ services:
     networks:
       - traefik_net
       - nextcloud_internal
+    healthcheck:
+      test: ["CMD", "/healthcheck.sh"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
     deploy:
       <<: *deploy-stateless
       resources:
