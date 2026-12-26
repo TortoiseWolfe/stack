@@ -60,7 +60,7 @@ secret key is read from the environment too, so it is never written to a file we
 
 ## Build runner
 
-One `runner` service, off by default. Jobs run inside its container (label
+One `runner` service, off by default. It also needs `FORGEJO_ACTIONS_ENABLED=true` (see Actions). Jobs run inside its container (label
 `ubuntu-latest`), which has git, Node and the Docker command line but no Docker engine,
 so `docker compose config` works and `docker build` or `docker run` do not.
 
