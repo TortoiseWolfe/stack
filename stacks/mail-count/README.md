@@ -24,6 +24,9 @@ If the relay is down, mail from every app pointed at it fails. Point them back a
 
 Received mail, anything sent over Resend's HTTP API, and senders not pointed here.
 
+Apps in `NOT_COUNTED` show on the page as "not counted yet", never as zero. Take an app out of
+that list when it is pointed here.
+
 ## Sharing the totals
 
 Share the `Email counts` folder once, from the alert user's Files page.

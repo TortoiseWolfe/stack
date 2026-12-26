@@ -35,17 +35,28 @@ function report(array $totals, DateTimeZone $zone, DateTimeZone $utc, int $limit
     $text = "# Email sent through Resend\n\n";
     $text .= "Resend allows $limit recipients a day, and its day runs midnight to midnight UTC. ";
     $text .= "Sent counts people Resend accepted mail for, refused counts people it turned away.\n\n";
+    // An app not pointed here yet is named as not counted, never shown as zero.
+    $waiting = array_filter(array_map('trim', explode(',', (string) getenv('NOT_COUNTED'))));
+    if ($waiting) {
+        $text .= 'Not counted yet: ' . implode(', ', $waiting)
+            . ". Their mail uses the same $limit and is in no number below.\n\n";
+    }
     krsort($totals);
     foreach (array_slice($totals, 0, 35, true) as $day => $apps) {
         $start = (new DateTime($day . ' 00:00', $utc))->setTimezone($zone);
         $end = (new DateTime($day . ' 00:00', $utc))->modify('+1 day')->setTimezone($zone);
         $sent = array_sum(array_column($apps, 'sent'));
-        $text .= "## $day: $sent of $limit\n\n";
+        $text .= "## $day: $sent of $limit" . ($waiting ? ' counted' : '') . "\n\n";
         $text .= $start->format('D j M g:i A') . ' to ' . $end->format('D j M g:i A T') . "\n\n";
         $text .= "| App | Sent | Refused | Messages |\n|---|---|---|---|\n";
         uasort($apps, fn ($a, $b) => $b['sent'] <=> $a['sent']);
         foreach ($apps as $app => $r) {
             $text .= "| $app | {$r['sent']} | {$r['refused']} | {$r['messages']} |\n";
+        }
+        foreach ($waiting as $app) {
+            if (!isset($apps[$app])) {
+                $text .= "| $app | not counted yet | not counted yet | not counted yet |\n";
+            }
         }
         $text .= "\n";
     }

@@ -33,7 +33,7 @@ configs:
     name: mail_count_relay_v1
     file: ./scripts/relay.py
   totals_php:
-    name: mail_count_totals_v1
+    name: mail_count_totals_v2
     file: ./scripts/totals.php
 
 volumes:
@@ -104,6 +104,8 @@ services:
       ALERT_AT: ${ALERT_AT:-50,80}
       DAILY_LIMIT: ${DAILY_LIMIT:-100}
       REPORT_FOLDER: ${REPORT_FOLDER:-Email counts}
+      # Apps not pointed here yet. The page names them "not counted yet" instead of leaving them out.
+      NOT_COUNTED: ${NOT_COUNTED-bigcapital,mastodon}
       STATE_DIR: /data/state
     volumes:
       - data:/data
