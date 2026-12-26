@@ -47,6 +47,11 @@ The source name `nextcloud` is part of the callback URL. Leave account linking a
 default: `auto` would let anyone who can edit their Nextcloud email take over a local
 account with that address.
 
+## Actions
+
+Actions (build jobs) are off, so production gets them off without setting anything.
+A staging copy that needs them sets `FORGEJO_ACTIONS_ENABLED=true`.
+
 ## Config is env-driven
 
 Every `FORGEJO__section__KEY` variable is rewritten into `app.ini` on each start, so
