@@ -53,7 +53,7 @@ configs:
     file: ./scripts/speaker-turns.patch
   opcache_ini:
     # Bump when opcache.ini changes; Swarm configs are immutable.
-    name: ${OPCACHE_CONFIG_NAME:-nextcloud_opcache_1}
+    name: ${OPCACHE_CONFIG_NAME:-nextcloud_opcache_2}
     file: ./files/opcache.ini
   stt_proxy_py:
     # Same rule: bump when the proxy script changes or the old one keeps running.
