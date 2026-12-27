@@ -157,7 +157,7 @@ class Request(unittest.TestCase):
 class Reply(unittest.TestCase):
     """The reply Talk receives, not only the object name_the_speakers returns."""
 
-    def test_names_reach_the_reply(self):
+    def forward(self, events):
         sent = json.dumps(reply(said("one two.", 2), said("three.", 12))).encode()
 
         class Reply200:
@@ -193,12 +193,30 @@ class Reply(unittest.TestCase):
 
         h = proxy.Handler.__new__(proxy.Handler)
         h.path, h.headers, h.wfile = "/v1/audio/transcriptions", {}, io.BytesIO()
-        h._events = EVENTS
+        h._events = events
         h.send_response = h.send_header = lambda *a: None
         h.end_headers = lambda: None
-        with mock.patch.object(proxy.http.client, "HTTPConnection", Upstream):
+        err = io.StringIO()
+        with mock.patch.object(proxy.http.client, "HTTPConnection", Upstream), mock.patch.object(proxy.sys, "stderr", err):
             h._forward("POST", io.BytesIO(b""), 0, None)
-        self.assertEqual(lines(json.loads(h.wfile.getvalue())), [("Ann", "one two."), ("Ben", "three.")])
+        return json.loads(h.wfile.getvalue()), err.getvalue()
+
+    def test_names_reach_the_reply(self):
+        doc, _ = self.forward(EVENTS)
+        self.assertEqual(lines(doc), [("Ann", "one two."), ("Ben", "three.")])
+
+    def test_log_says_how_many_spoke_and_not_who(self):
+        _, logged = self.forward(EVENTS)
+        self.assertIn("speaker names: 2 people", logged)
+        self.assertNotIn("Ann", logged)
+        self.assertNotIn("Ben", logged)
+
+    def test_a_failure_in_the_name_step_logs_no_name(self):
+        with mock.patch.object(proxy, "name_the_speakers", side_effect=KeyError("Ann")):
+            doc, logged = self.forward(EVENTS)
+        self.assertIn("speaker names skipped: KeyError", logged)
+        self.assertNotIn("Ann", logged)
+        self.assertEqual(doc["text"], "one two. three.")
 
 
 if __name__ == "__main__":

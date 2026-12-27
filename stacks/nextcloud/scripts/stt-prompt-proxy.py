@@ -439,9 +439,9 @@ class Handler(BaseHTTPRequestHandler):
                 try:
                     doc, names = name_the_speakers(json.loads(payload), events)
                     payload = json.dumps(doc, ensure_ascii=False).encode("utf-8")
-                    log("  speaker names: %d people (%s)" % (len(names), ", ".join(names)[:200]))
+                    log("  speaker names: %d people" % len(names))
                 except Exception as exc:                # noqa: BLE001
-                    log("  speaker names skipped: %s" % exc)
+                    log("  speaker names skipped: %s" % type(exc).__name__)
         finally:
             try:
                 conn.close()

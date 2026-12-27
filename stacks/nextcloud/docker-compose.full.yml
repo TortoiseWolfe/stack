@@ -50,7 +50,7 @@ configs:
     name: ${SPEAKER_PATCH_CONFIG_NAME:-nextcloud_speaker_patch_1}
     file: ./scripts/speaker-turns.patch
   stt_proxy_py:
-    name: ${STT_PROXY_CONFIG_NAME:-nextcloud_stt_proxy_names5}
+    name: ${STT_PROXY_CONFIG_NAME:-nextcloud_stt_proxy_names6}
     file: ./scripts/stt-prompt-proxy.py
   share_recordings_php:
     name: ${SHARE_RECORDINGS_CONFIG_NAME:-nextcloud_share_recordings_3}
@@ -62,7 +62,7 @@ configs:
     name: ${RECORDING_SHARE_SH_CONFIG_NAME:-nextcloud_recording_share_sh_1}
     file: ./scripts/recording-share.sh
   recorder_participant_py:
-    name: ${RECORDER_PARTICIPANT_CONFIG_NAME:-nextcloud_recorder_participant_4}
+    name: ${RECORDER_PARTICIPANT_CONFIG_NAME:-nextcloud_recorder_participant_5}
     file: ./scripts/recorder/Participant.py
   recorder_service_py:
     name: ${RECORDER_SERVICE_CONFIG_NAME:-nextcloud_recorder_service_1}

@@ -538,30 +538,122 @@ class Participant():
     # participant's browser sends "speaking" and "stoppedSpeaking" on the call's
     # data channel and the recorder's call page receives them per person, so two
     # people talking over each other are both noted. This listens to those
-    # messages and keeps the changes in memory. The name on the large speaker
-    # tile is noted too and used only when no such message arrives. It never
-    # sends anything and any failure is logged and ignored, so it cannot stop a
-    # recording.
-    SPEAKING_WATCH_JS = '''
+    # messages and keeps the changes in memory. A signed-in person's name is the
+    # one the server holds for the account; anyone else is marked as a guest or
+    # unverified. The name on the large speaker tile is noted too and used only
+    # when no such message arrives. It never sends anything and any failure is
+    # logged and ignored, so it cannot stop a recording.
+    SPEAKING_WATCH_JS = r'''
         if (!window.__speakWatch) {
             const heard = []    // [ms, session id, 1 or 0] from the data channel
             const tile = []     // [ms, name, 1 or 0] from the large tile
-            const names = Object.create(null)    // session id -> display name
+            const typed = Object.create(null)    // session id -> name that browser sends
+            const known = Object.create(null)    // session id -> what the server says of it
             const state = Object.create(null)    // session id -> 1 while speaking
+            const starts = Object.create(null)   // person -> starts kept in heard
+            const tiled = Object.create(null)    // tile name -> starts kept in tile
             const MAX_CHANGES = 40000            // many hours of talk; stops a flood of messages
+            const MAX_EACH = 5000                // starts kept for any one person
+            const MAX_OTHERS = 10000             // starts kept for all who are not signed in
+            const MAX_NAME = 60                  // characters, mark included
             const diag = { events: 0, unnamed: 0, hooked: 0, peers: 0, from: '' }
-            let big = ''
+            let others = 0
+            let big = ''          // the name on the large tile
+            let bigKept = false
             const remember = (id, name) => {
                 if (id && typeof name === 'string' && name.trim()) {
-                    names[id] = name.trim()
+                    typed[id] = name.trim()
+                }
+            }
+            // The signaling server says who each session is: an account id and
+            // the account's name for a signed-in person, no account id for a
+            // guest. It forgets a session that leaves, so this is noted while
+            // the session is here.
+            const identify = (id) => {
+                if (known[id] && known[id].account) {
+                    return
+                }
+                const talk = window.OCA && window.OCA.Talk && window.OCA.Talk.SimpleWebRTC
+                const joined = talk && talk.connection && talk.connection.joinedUsers
+                const entry = joined && joined[id]
+                if (entry) {
+                    const name = (entry.user && entry.user.displayname) || ''
+                    known[id] = { account: name ? entry.userid || '' : '', guest: !entry.userid, name }
+                }
+            }
+            const person = (id) => {
+                const who = known[id] || {}
+                return {
+                    key: who.account ? 'account ' + who.account : 'session ' + id,
+                    kind: who.account ? 'member' : who.guest ? 'guest' : 'unverified',
+                    name: who.account ? who.name : typed[id] || who.name,
                 }
             }
             const note = (id, flag) => {
-                // a "stopped" is always kept, so nobody is left speaking to the end
-                if (!!state[id] !== !!flag && (!flag || heard.length < MAX_CHANGES)) {
-                    state[id] = flag
-                    heard.push([Date.now(), id, flag])
+                if (!!state[id] === !!flag) {
+                    return
                 }
+                if (flag) {
+                    identify(id)
+                    const { key, kind } = person(id)
+                    if (heard.length >= MAX_CHANGES || (starts[key] || 0) >= MAX_EACH
+                            || (kind !== 'member' && others >= MAX_OTHERS)) {
+                        return
+                    }
+                    starts[key] = (starts[key] || 0) + 1
+                    others += kind === 'member' ? 0 : 1
+                }
+                // a "stopped" is always kept, so nobody is left speaking to the end
+                state[id] = flag
+                heard.push([Date.now(), id, flag])
+            }
+            // A name as the transcript step will read it, so that two it would
+            // take for one are told apart here.
+            const clean = (name) => Array.from(String(name || ''))
+                .filter((c) => c.length > 1 || c < '\ud800' || c > '\udfff')
+                .join('').replace(/[\x00-\x1f\x7f\x85:\s]+/g, ' ').trim()
+            const cut = (name, length) => Array.from(name).slice(0, length).join('').trim()
+            // One label for each person. Whoever is not signed in is marked, so
+            // a typed name never reads as a member's.
+            const labeller = () => {
+                const taken = new Set()
+                const given = Object.create(null)
+                return ({ key, kind, name }) => {
+                    for (let n = 1; !given[key]; n++) {
+                        const mark = kind === 'member'
+                            ? (n > 1 ? ` (${n})` : '')
+                            : ` (${kind}${n > 1 ? ' ' + n : ''})`
+                        const label = cut(clean(name), MAX_NAME - mark.length) + mark
+                        if (!taken.has(label)) {
+                            taken.add(label)
+                            given[key] = label
+                        }
+                    }
+                    return given[key]
+                }
+            }
+            // The tile shows a name only. It goes to a person when exactly one
+            // goes by it, and is otherwise marked unverified.
+            const tileLog = () => {
+                const label = labeller()
+                const short = (name) => cut(clean(name), MAX_NAME)
+                const sessions = Array.from(new Set(Object.keys(typed).concat(Object.keys(known))))
+                const found = Object.create(null)    // tile name -> label
+                return tile.map(([ms, shown, flag]) => {
+                    if (!found[shown]) {
+                        const people = new Map()
+                        sessions.forEach((id) => {
+                            const one = person(id)
+                            if (short(typed[id]) === shown || short(one.name) === shown) {
+                                people.set(one.key, one)
+                            }
+                        })
+                        found[shown] = label(people.size === 1
+                            ? people.values().next().value
+                            : { key: 'tile ' + shown, kind: 'unverified', name: shown })
+                    }
+                    return [ms, found[shown], flag]
+                })
             }
             const hook = (rtc) => {
                 rtc.on('nick', (data) => data && remember(data.id, data.name))
@@ -587,6 +679,7 @@ class Participant():
                     peers.forEach((peer) => {
                         here.add(peer.id)
                         remember(peer.id, peer.nick)
+                        identify(peer.id)
                     })
                     diag.peers = Math.max(diag.peers, here.size)
                     // someone who leaves while speaking never sends "stopped"
@@ -596,13 +689,15 @@ class Participant():
                         }
                     }
                     const nameEl = document.querySelector('.video-container-big .participant-name')
-                    const name = ((nameEl && nameEl.textContent) || '').trim()
+                    const name = cut(clean(nameEl && nameEl.textContent), MAX_NAME)
                     if (name !== big) {
                         const now = Date.now()
-                        if (big) {
+                        if (bigKept) {
                             tile.push([now, big, 0])
                         }
-                        if (name) {
+                        bigKept = !!name && tile.length < MAX_CHANGES && (tiled[name] || 0) < MAX_EACH
+                        if (bigKept) {
+                            tiled[name] = (tiled[name] || 0) + 1
                             tile.push([now, name, 1])
                         }
                         big = name
@@ -612,17 +707,19 @@ class Participant():
                 }
             }
             window.__speakRead = () => {
-                // by name, not session: one person on two devices counts once
-                const active = Object.create(null)   // a display name can be any word
+                const label = labeller()
+                // by person, not session: one account on two devices counts once
+                const active = Object.create(null)
                 const log = []
                 diag.unnamed = 0
                 heard.forEach(([ms, id, flag]) => {
-                    const name = names[id]
-                    if (!name) {
+                    const one = person(id)
+                    if (!clean(one.name)) {
                         diag.unnamed++
                         return
                     }
-                    const ids = active[name] || (active[name] = new Set())
+                    const name = label(one)
+                    const ids = active[one.key] || (active[one.key] = new Set())
                     const before = ids.size
                     if (flag) {
                         ids.add(id)
@@ -634,7 +731,7 @@ class Participant():
                     }
                 })
                 diag.from = log.length ? 'channel' : 'tile'
-                return { log: log.length ? log : tile, diag }
+                return { log: log.length ? log : tileLog(), diag }
             }
             window.__speakWatch = setInterval(sample, 250)
             sample()
