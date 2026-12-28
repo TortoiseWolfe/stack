@@ -13,7 +13,7 @@ Two stacks:
 
 1. Watched server: deploy `flight-recorder/docker-compose.yml` with the values in `.env.example`.
 2. Uptime Kuma on the other server: add three push checks (readings, restarts, disk).
-3. Other server: deploy `../flight-recorder-watch/docker-compose.yml`.
+3. Other server: deploy `../flight-recorder-watch/docker-compose.yml` with the values in its `.env.example`.
 
 ## Read it
 
