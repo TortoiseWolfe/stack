@@ -1,0 +1,4 @@
+# Made-up values in the scrubber's tests
+stacks/flight-recorder/test_flightrec.py:secret-check:828dbd1406b2ad18
+stacks/flight-recorder/test_flightrec.py:secret-check:dbe59a2051f327fd
+stacks/flight-recorder/test_flightrec.py:secret-check:eba4d2295531562d
