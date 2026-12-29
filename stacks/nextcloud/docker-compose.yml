@@ -45,7 +45,7 @@ configs:
     file: ./scripts/init.sh
   opcache_ini:
     # Bump when opcache.ini changes; Swarm configs are immutable.
-    name: ${OPCACHE_CONFIG_NAME:-nextcloud_opcache_1}
+    name: ${OPCACHE_CONFIG_NAME:-nextcloud_opcache_2}
     file: ./files/opcache.ini
 
 volumes:
