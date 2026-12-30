@@ -621,12 +621,17 @@ class Participant():
                 // by name, not session: one person on two devices counts once
                 const active = Object.create(null)   // a display name can be any word
                 const log = []
+                // A talker nobody can name still gets their own label, one per
+                // session in the order first heard, so their lines are not lost
+                // or given to someone else.
+                const unknown = Object.create(null)    // session id -> "Unknown N"
+                let unknowns = 0
                 diag.unnamed = 0
                 heard.forEach(([ms, id, flag]) => {
-                    const name = names[id]
+                    let name = names[id]
                     if (!name) {
                         diag.unnamed++
-                        return
+                        name = unknown[id] || (unknown[id] = `Unknown ${++unknowns}`)
                     }
                     const ids = active[name] || (active[name] = new Set())
                     const before = ids.size
