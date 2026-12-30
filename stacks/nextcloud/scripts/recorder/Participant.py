@@ -589,6 +589,12 @@ class Participant():
                         remember(peer.id, peer.nick)
                     })
                     diag.peers = Math.max(diag.peers, here.size)
+                    // A speaker's own app does not always send its name. The
+                    // signaling server's join list holds it for every account.
+                    const joined = (rtc && rtc.connection && rtc.connection.joinedUsers) || {}
+                    for (const id in joined) {
+                        remember(id, joined[id] && joined[id].user && joined[id].user.displayname)
+                    }
                     // someone who leaves while speaking never sends "stopped"
                     for (const id in state) {
                         if (state[id] && peers.length && !here.has(id)) {
